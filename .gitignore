@@ -1,0 +1,47 @@
+# ===== 打包产物 / 安装包（不入库） =====
+*.exe
+tools/setup/payload.zip
+electron/dist-electron/
+electron/dist-release/
+electron/dist-build-*/
+electron/asar_backups/
+electron/icon_backups/
+
+# ===== 运行时依赖 =====
+node_modules/
+package-lock.json
+
+# ===== 业务数据与隐私资料（绝不入库） =====
+*.xlsx
+*.xls
+*.db
+*.sqlite*
+storage.cfg
+首页图片/
+证件照/
+学生花名册/
+教职工花名册/
+文档资料/
+校卡、工作证/
+奖状背景/
+exports/
+exports-after/
+assets/js/student-photos.js
+assets/js/teacher-photos.js
+
+# ===== 备份与临时文件 =====
+*.bak
+*.bak-*
+*.log
+*.asar
+.build_logs/
+.trae/
+_未采用模块/
+
+# ===== .NET 压缩程序集（安装器内嵌用，运行时随安装包释放） =====
+System.IO.Compression.dll
+System.IO.Compression.FileSystem.dll
+
+# ===== 系统/编辑器杂项 =====
+.DS_Store
+Thumbs.db

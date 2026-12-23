@@ -1,0 +1,554 @@
+/* =========================================================================
+ * theme.css —— 主题令牌层（唯一真源，只定义变量，不含任何 !important）
+ * -------------------------------------------------------------------------
+ * 结构：
+ *   1. 基础几何 / 字体 / 圆角（与主题无关）
+ *   2. 深色预设 6 套：ink（默认）· graphite · navy · wine · forest · amber
+ *   3. 浅色预设 1 套：light（白色；旧名 paper 为别名，canonical 指向 light）
+ *   4. 旧主题名兼容别名：paper / dark / green / orange（老用户偏好不失效）
+ *   5. 强调色 8 选（data-accent），与预设解耦
+ *   6. 字号档位（data-font / --font-scale 旧值兼容）
+ *   7. Bootstrap 5.3 变量映射（让 BS 组件自动跟随令牌，无需覆盖层）
+ * ========================================================================= */
+
+/* ------------------------------------------------------------------ 1. 基础 */
+:root {
+  /* 字体：中文优先用系统 UI 字体；佤文为拉丁字母，Segoe UI / Noto 均可正常显示 */
+  --ds-font: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans", system-ui, -apple-system, sans-serif;
+  --ds-font-mono: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+
+  --ds-fs-scale: 1;              /* 字号档位倍率，theme-switcher 写入 */
+  --font-scale: 1;               /* 旧变量名，兼容历史页面引用 */
+  --ds-fs-xs: calc(12px * var(--ds-fs-scale));
+  --ds-fs-sm: calc(13px * var(--ds-fs-scale));
+  --ds-fs-md: calc(14px * var(--ds-fs-scale));
+  --ds-fs-lg: calc(16px * var(--ds-fs-scale));
+  --ds-fs-xl: calc(20px * var(--ds-fs-scale));
+  --ds-fs-2xl: calc(26px * var(--ds-fs-scale));
+  --ds-lh: 1.55;
+
+  /* 几何 */
+  --ds-r-1: 4px;
+  --ds-r-2: 7px;
+  --ds-r-3: 10px;
+  --ds-r-4: 14px;
+  --ds-sp-1: 4px;
+  --ds-sp-2: 8px;
+  --ds-sp-3: 12px;
+  --ds-sp-4: 16px;
+  --ds-sp-5: 20px;
+  --ds-sp-6: 24px;
+  --ds-sp-7: 32px;
+
+  /* 外壳尺寸（响应式在 ds.css 里按断点改写） */
+  --ds-sidebar-w: 200px;
+  --ds-rail-w: 64px;
+  --ds-topbar-h: 56px;
+  --ds-pad-x: clamp(14px, 1.4vw, 26px);
+  --ds-pad-y: clamp(12px, 1.1vw, 20px);
+  --ds-toolbar-gap: 8px;
+
+  /* 表格固定列宽令牌（粘连列 / 证件号列；页面只允许用 var()，禁止裸 px） */
+  --ds-col-w-xs: 56px;
+  --ds-col-w-sm: 72px;
+  --ds-col-w-md: 90px;
+  --ds-col-w-lg: 110px;
+  --ds-col-w-xl: 130px;
+  --ds-col-w-2xl: 150px;
+  --ds-col-w-3xl: 180px;
+  --ds-col-w-id: 160px;   /* 身份证号 / 学籍号列 */
+  --ds-col-w-act: 190px;  /* 操作列：容得下 出入库/编辑/删除 三个按钮一行摆放 */
+  --ds-col-w-40: 40px;    /* 勾选框列 */
+  --ds-col-w-50: 50px;
+  --ds-col-w-60: 60px;
+  --ds-col-w-70: 70px;
+  --ds-col-w-96: 96px;
+  --ds-col-w-180: 180px;
+  --ds-col-w-260: 260px;
+  --ds-col-w-66: 66px;
+  --ds-col-w-78: 78px;
+  --ds-col-w-300: 300px;
+  --ds-col-w-360: 360px;
+  --ds-col-w-36: 36px;
+  --ds-col-w-38: 38px;
+  --ds-col-w-44: 44px;
+  --ds-col-w-46: 46px;
+  --ds-col-w-52: 52px;
+  --ds-col-w-56: 56px;
+  --ds-col-w-64: 64px;
+  --ds-col-w-72: 72px;
+  --ds-col-w-75: 75px;
+  --ds-col-w-76: 76px;
+  --ds-col-w-80: 80px;
+  --ds-col-w-84: 84px;
+  --ds-col-w-88: 88px;
+  --ds-col-w-90: 90px;
+  --ds-col-w-92: 92px;
+  --ds-col-w-96: 96px;
+  --ds-col-w-100: 100px;
+  --ds-col-w-105: 105px;
+  --ds-col-w-110: 110px;
+  --ds-col-w-120: 120px;
+  --ds-col-w-124: 124px;
+  --ds-col-w-130: 130px;
+  --ds-col-w-132: 132px;
+  --ds-col-w-140: 140px;
+  --ds-col-w-150: 150px;
+  --ds-col-w-160: 160px;
+  --ds-col-w-170: 170px;
+  --ds-col-w-190: 190px;
+  --ds-col-w-200: 200px;
+  --ds-col-w-240: 240px;
+  --ds-col-w-280: 280px;
+
+  /* 弹窗 / 预览面板固定宽（毫米除外，仅受保护预览与对话框使用） */
+  --ds-pop-w-sm: 420px;
+  --ds-pop-w-xl: 640px;
+  --ds-pop-search-max: 300px;
+  --ds-pop-search-w: 320px;
+
+  /* 证件卡 / 公文白纸（A4 纵向宽，毫米；仅受保护预览容器使用） */
+  --ds-paper-a4-w: 210mm;
+
+  /* 动效：克制，只用于状态反馈 */
+  --ds-ease: cubic-bezier(.2, .7, .3, 1);
+  --ds-dur: 140ms;
+
+  /* 表面语义令牌（各主题按需改值；深色默认与原值一致，不改变既有观感） */
+  --ds-sidebar-bg: var(--ds-bg-sunken);
+  --ds-topbar-bg: var(--ds-bg-elev-1);
+  --ds-topbar-shadow: none;
+  --ds-card-shadow: none;
+  --ds-card-shadow-hover: none;
+  --ds-table-head-bg: var(--ds-bg-elev-2);
+  --ds-table-head-text: var(--ds-text-2);
+  --ds-divider: var(--ds-line);
+  --ds-input-bg: var(--ds-bg-elev-2);
+  --ds-input-border: var(--ds-line);
+  --ds-btn-secondary-shadow: none;
+  --ds-btn-primary-shadow:   none;
+  --ds-accent-wash: color-mix(in srgb, var(--ds-accent) 12%, var(--ds-bg-elev-1));
+
+  color-scheme: dark;
+}
+
+/* ------------------------------------------------------------ 2. 深色预设 */
+/* ink —— 默认：中性墨黑 + 黄铜强调，低饱和、无渐变 */
+:root,
+[data-theme="ink"], [data-theme="dark"] {
+  --ds-bg:            #0e1116;
+  --ds-bg-elev-1:     #141821;
+  --ds-bg-elev-2:     #1a1f29;
+  --ds-bg-elev-3:     #222833;
+  --ds-bg-hover:      #1e2430;
+  --ds-bg-active:     #262d3a;
+  --ds-bg-sunken:     #0a0c11;
+
+  --ds-line:          #262d38;
+  --ds-line-2:        #333c4a;
+
+  --ds-text:          #e7ecf4;
+  --ds-text-2:        #a9b5c7;
+  --ds-text-3:        #7d8a9e;
+  --ds-text-inv:      #0e1116;
+
+  --ds-ok:            #4fae7d;
+  --ds-ok-ink:        #06120c;
+  --ds-warn:          #d5a03f;
+  --ds-warn-ink:      #150f02;
+  --ds-danger:        #d9615c;
+  --ds-danger-ink:    #150606;
+  --ds-info:          #5b9dcb;
+  --ds-info-ink:      #050f16;
+
+  --ds-sh-1: 0 1px 2px rgba(0, 0, 0, .35);
+  --ds-sh-2: 0 8px 24px rgba(0, 0, 0, .45);
+  --ds-sh-3: 0 18px 48px rgba(0, 0, 0, .55);
+  --ds-ring: 0 0 0 2px color-mix(in srgb, var(--ds-accent) 32%, transparent);
+}
+
+/* graphite —— 冷灰石墨，对比略低，适合长时间读表 */
+[data-theme="graphite"] {
+  --ds-bg:            #121416;
+  --ds-bg-elev-1:     #181b1e;
+  --ds-bg-elev-2:     #1f2226;
+  --ds-bg-elev-3:     #262a2f;
+  --ds-bg-hover:      #23272b;
+  --ds-bg-active:     #2b3035;
+  --ds-bg-sunken:     #0d0f11;
+  --ds-line:          #2b2f34;
+  --ds-line-2:        #393f46;
+  --ds-text:          #e4e7ea;
+  --ds-text-2:        #a6adb4;
+  --ds-text-3:        #868e97;
+  --ds-text-inv:      #121416;
+  --ds-ok:            #55ab84;
+  --ds-ok-ink:        #06120c;
+  --ds-warn:          #cf9c46;
+  --ds-warn-ink:      #150f02;
+  --ds-danger:        #d3655f;
+  --ds-danger-ink:    #150606;
+  --ds-info:          #6b9fbe;
+  --ds-info-ink:      #050f16;
+}
+
+/* navy —— 深海蓝墨（避免紫蓝渐变，只用近黑蓝面 + 低饱和冷青强调） */
+[data-theme="navy"] {
+  --ds-bg:            #0b1017;
+  --ds-bg-elev-1:     #111823;
+  --ds-bg-elev-2:     #17202d;
+  --ds-bg-elev-3:     #1e2a3a;
+  --ds-bg-hover:      #1b2532;
+  --ds-bg-active:     #233040;
+  --ds-bg-sunken:     #070b10;
+  --ds-line:          #22303f;
+  --ds-line-2:        #2f4256;
+  --ds-text:          #e3ebf4;
+  --ds-text-2:        #a3b4c7;
+  --ds-text-3:        #77899d;
+  --ds-text-inv:      #0b1017;
+  --ds-ok:            #4ea88a;
+  --ds-ok-ink:        #06120e;
+  --ds-warn:          #d1a055;
+  --ds-warn-ink:      #150f02;
+  --ds-danger:        #d2645f;
+  --ds-danger-ink:    #150606;
+  --ds-info:          #6aa6cf;
+  --ds-info-ink:      #050f16;
+}
+
+/* wine —— 保留原「酒红」气质，但压暗到工作台可读范围 */
+[data-theme="wine"] {
+  --ds-bg:            #120e10;
+  --ds-bg-elev-1:     #1a1417;
+  --ds-bg-elev-2:     #221a1e;
+  --ds-bg-elev-3:     #2b2025;
+  --ds-bg-hover:      #261c21;
+  --ds-bg-active:     #31242a;
+  --ds-bg-sunken:     #0c090b;
+  --ds-line:          #33252a;
+  --ds-line-2:        #453238;
+  --ds-text:          #f0e7e9;
+  --ds-text-2:        #c3afb4;
+  --ds-text-3:        #948085;
+  --ds-text-inv:      #120e10;
+  --ds-ok:            #56a980;
+  --ds-ok-ink:        #06120c;
+  --ds-warn:          #d3a054;
+  --ds-warn-ink:      #150f02;
+  --ds-danger:        #de6a63;
+  --ds-danger-ink:    #150606;
+  --ds-info:          #7d9fc0;
+  --ds-info-ink:      #050f16;
+}
+
+/* forest —— 墨绿工作台 */
+[data-theme="forest"], [data-theme="green"] {
+  --ds-bg:            #0d1211;
+  --ds-bg-elev-1:     #131a18;
+  --ds-bg-elev-2:     #192320;
+  --ds-bg-elev-3:     #202c28;
+  --ds-bg-hover:      #1c2723;
+  --ds-bg-active:     #243430;
+  --ds-bg-sunken:     #080c0b;
+  --ds-line:          #24322d;
+  --ds-line-2:        #32453d;
+  --ds-text:          #e4eee9;
+  --ds-text-2:        #a7bcb2;
+  --ds-text-3:        #7c918a;
+  --ds-text-inv:      #0d1211;
+  --ds-ok:            #56b184;
+  --ds-ok-ink:        #06120c;
+  --ds-warn:          #cfa054;
+  --ds-warn-ink:      #150f02;
+  --ds-danger:        #d4655e;
+  --ds-danger-ink:    #150606;
+  --ds-info:          #6fa9ab;
+  --ds-info-ink:      #050f16;
+}
+
+/* amber —— 深棕暖调（对应旧 orange，但去掉刺眼饱和橙） */
+[data-theme="amber"], [data-theme="orange"] {
+  --ds-bg:            #13100c;
+  --ds-bg-elev-1:     #1b1712;
+  --ds-bg-elev-2:     #231e17;
+  --ds-bg-elev-3:     #2c261d;
+  --ds-bg-hover:      #262019;
+  --ds-bg-active:     #322a20;
+  --ds-bg-sunken:     #0d0b08;
+  --ds-line:          #332b21;
+  --ds-line-2:        #463b2c;
+  --ds-text:          #f1eade;
+  --ds-text-2:        #c2b39c;
+  --ds-text-3:        #948871;
+  --ds-text-inv:      #13100c;
+  --ds-ok:            #58a97e;
+  --ds-ok-ink:        #06120c;
+  --ds-warn:          #d9a94f;
+  --ds-warn-ink:      #150f02;
+  --ds-danger:        #d7655c;
+  --ds-danger-ink:    #150606;
+  --ds-info:          #88a3b8;
+  --ds-info-ink:      #050f16;
+}
+
+/* ------------------------------------------------------------ 3. 浅色预设 */
+/* light —— 冷调白（非米黄/纸质）：内容区灰蓝底 + 纯白卡片 + 冷灰描边 + 真实投影，
+   靠"底色→卡片→控件"三级明度差建立层次，不靠粗边框。
+   旧名 paper 作为别名同挂这套令牌；不使用任何暖黄/米色偏色。
+   正文 #12161d on #fff ≈ 17.4:1；次级 #404b5a ≈ 8.1:1；弱文字 #667283 ≈ 4.9:1（均 ≥4.5:1）。 */
+[data-theme="light"], [data-theme="paper"] {
+  --ds-bg:            #f1f4f8;   /* 页面底：冷灰蓝，让白卡片浮起来 */
+  --ds-bg-elev-1:     #ffffff;   /* 卡片 / 弹窗体 / 输入面板 */
+  --ds-bg-elev-2:     #f7f9fc;   /* 表头 / 次级填充 / 下拉 */
+  --ds-bg-elev-3:     #e9eef5;   /* 次级按钮 / 分段控件 */
+  --ds-bg-hover:      #eff3f8;
+  --ds-bg-active:     #e2e9f2;
+  --ds-bg-sunken:     #ffffff;   /* 侧栏底：纯白，与内容区形成明度断层 */
+
+  --ds-line:          #dfe5ee;
+  --ds-line-2:        #c4cedb;
+
+  --ds-text:          #12161d;
+  --ds-text-2:        #404b5a;
+  --ds-text-3:        #5f6b7b;
+  --ds-text-inv:      #ffffff;
+
+  --ds-ok:            #17693f;
+  --ds-ok-ink:        #ffffff;
+  --ds-warn:          #8a5806;
+  --ds-warn-ink:      #ffffff;
+  --ds-danger:        #b0322a;
+  --ds-danger-ink:    #ffffff;
+  --ds-info:          #1d6288;
+  --ds-info-ink:      #ffffff;
+
+  /* 投影：浅色下用冷灰蓝调、双层（近距实边 + 远距柔散），避免"贴纸浮空" */
+  --ds-sh-1: 0 1px 1px rgba(16, 24, 40, .04), 0 1px 3px rgba(16, 24, 40, .06);
+  --ds-sh-2: 0 2px 6px rgba(16, 24, 40, .06), 0 10px 26px rgba(16, 24, 40, .10);
+  --ds-sh-3: 0 8px 20px rgba(16, 24, 40, .10), 0 24px 60px rgba(16, 24, 40, .16);
+  --ds-ring: 0 0 0 3px color-mix(in srgb, var(--ds-accent) 22%, transparent);
+
+  /* 表面语义令牌：白主题的层次全靠这组 */
+  --ds-sidebar-bg:          #ffffff;
+  --ds-topbar-bg:           #ffffff;
+  --ds-topbar-shadow:       0 1px 2px rgba(16, 24, 40, .05);
+  --ds-card-shadow:         var(--ds-sh-1);
+  --ds-card-shadow-hover:   var(--ds-sh-2);
+  --ds-table-head-bg:       #f4f7fb;
+  --ds-table-head-text:     #3b4657;
+  --ds-divider:             #edf1f6;
+  --ds-input-bg:            #ffffff;
+  --ds-input-border:        #ccd6e2;
+  --ds-btn-secondary-shadow: 0 1px 2px rgba(16, 24, 40, .05);
+  --ds-btn-primary-shadow:   0 1px 2px color-mix(in srgb, var(--ds-accent) 40%, transparent);
+  --ds-accent-wash:         color-mix(in srgb, var(--ds-accent) 10%, #ffffff);
+}
+
+/* --------------------------------------------------- 4. 旧主题名兼容别名 */
+
+/* ------------------------------------------------ 5. 强调色（8 选，与预设解耦） */
+/* 深色方案下的强调色：高亮度、低饱和，白/深字二选一保证 ≥ 4.5:1 */
+[data-accent="brass"],
+:root {
+  --ds-accent:        #d8a24a;
+  --ds-accent-ink:    #171207;
+  --ds-accent-text:   #e2b467;
+}
+[data-accent="copper"] {
+  --ds-accent:        #c07a55;
+  --ds-accent-ink:    #150c07;
+  --ds-accent-text:   #d18f6d;
+}
+[data-accent="teal"] {
+  --ds-accent:        #45a89a;
+  --ds-accent-ink:    #04120f;
+  --ds-accent-text:   #63c0b2;
+}
+[data-accent="green"] {
+  --ds-accent:        #63a86f;
+  --ds-accent-ink:    #06120a;
+  --ds-accent-text:   #7dbe88;
+}
+[data-accent="steel"] {
+  --ds-accent:        #6494bd;
+  --ds-accent-ink:    #040e17;
+  --ds-accent-text:   #84add1;
+}
+[data-accent="crimson"] {
+  --ds-accent:        #c9605c;
+  --ds-accent-ink:    #130505;
+  --ds-accent-text:   #db817d;
+}
+[data-accent="sand"] {
+  --ds-accent:        #c3ad82;
+  --ds-accent-ink:    #171307;
+  --ds-accent-text:   #d3c19b;
+}
+[data-accent="slate"] {
+  --ds-accent:        #8b9db1;
+  --ds-accent-ink:    #0b1014;
+  --ds-accent-text:   #a6b6c7;
+}
+
+/* 浅色方案：强调色压深并提纯（白底上要"有颜色"，不能灰头土脸），统一用白字；
+   accent-text 用于文字/图标，色相相同、明度更低，保证 ≥4.5:1 */
+[data-theme="light"][data-accent="brass"],   [data-theme="paper"][data-accent="brass"]   { --ds-accent: #9a6407; --ds-accent-ink: #ffffff; --ds-accent-text: #7d5104; }
+[data-theme="light"][data-accent="copper"],  [data-theme="paper"][data-accent="copper"]  { --ds-accent: #a8541c; --ds-accent-ink: #ffffff; --ds-accent-text: #8a4415; }
+[data-theme="light"][data-accent="teal"],    [data-theme="paper"][data-accent="teal"]    { --ds-accent: #0e6f66; --ds-accent-ink: #ffffff; --ds-accent-text: #0b5c54; }
+[data-theme="light"][data-accent="green"],   [data-theme="paper"][data-accent="green"]   { --ds-accent: #2b7040; --ds-accent-ink: #ffffff; --ds-accent-text: #245c35; }
+[data-theme="light"][data-accent="steel"],   [data-theme="paper"][data-accent="steel"]   { --ds-accent: #2b5f92; --ds-accent-ink: #ffffff; --ds-accent-text: #245079; }
+[data-theme="light"][data-accent="crimson"], [data-theme="paper"][data-accent="crimson"] { --ds-accent: #a83633; --ds-accent-ink: #ffffff; --ds-accent-text: #8d2c29; }
+[data-theme="light"][data-accent="sand"],    [data-theme="paper"][data-accent="sand"]    { --ds-accent: #745f22; --ds-accent-ink: #ffffff; --ds-accent-text: #65521c; }
+[data-theme="light"][data-accent="slate"],   [data-theme="paper"][data-accent="slate"]   { --ds-accent: #44566d; --ds-accent-ink: #ffffff; --ds-accent-text: #3a4a5e; }
+
+/* ------------------------------------------- 6. 字号档位（旧 --font-scale 兼容） */
+[data-font="compact"] { --ds-fs-scale: .92; }
+[data-font="std"]     { --ds-fs-scale: 1; }
+[data-font="comfort"] { --ds-fs-scale: 1.08; }
+[data-font="large"]   { --ds-fs-scale: 1.18; }
+
+/* ---------------------------------------- 7. Bootstrap 5.3 变量映射（关键） */
+/* 让 Bootstrap 自带组件（modal / dropdown / table / form / pagination / tooltip）
+   直接继承我们的令牌，从而不需要一层层 !important 覆盖 */
+:root,
+[data-theme] {
+  --bs-body-bg: var(--ds-bg);
+  --bs-body-color: var(--ds-text);
+  --bs-body-font-family: var(--ds-font);
+  --bs-body-font-size: var(--ds-fs-md);
+  --bs-heading-color: var(--ds-text);
+  --bs-secondary-color: var(--ds-text-2);
+  --bs-tertiary-color: var(--ds-text-3);
+  --bs-emphasis-color: var(--ds-text);
+  --bs-border-color: var(--ds-line);
+  --bs-border-color-translucent: color-mix(in srgb, var(--ds-line) 70%, transparent);
+  --bs-secondary-bg: var(--ds-bg-elev-2);
+  --bs-tertiary-bg: var(--ds-bg-elev-3);
+  --bs-primary: var(--ds-accent);
+  --bs-primary-rgb: 216, 162, 74;
+  --bs-link-color: var(--ds-accent-text);
+  --bs-link-hover-color: var(--ds-accent);
+  --bs-link-color-rgb: 226, 180, 103;
+  --bs-code-color: var(--ds-accent-text);
+  --bs-highlight-bg: color-mix(in srgb, var(--ds-warn) 22%, var(--ds-bg-elev-2));
+  --bs-focus-ring-color: color-mix(in srgb, var(--ds-accent) 35%, transparent);
+  --bs-form-valid-color: var(--ds-ok);
+  --bs-form-valid-border-color: var(--ds-ok);
+  --bs-form-invalid-color: var(--ds-danger);
+  --bs-form-invalid-border-color: var(--ds-danger);
+  --bs-modal-bg: var(--ds-bg-elev-1);
+  --bs-modal-color: var(--ds-text);
+  --bs-modal-border-color: var(--ds-line);
+  --bs-modal-header-border-color: var(--ds-line);
+  --bs-modal-footer-border-color: var(--ds-line);
+  --bs-dropdown-bg: var(--ds-bg-elev-2);
+  --bs-dropdown-color: var(--ds-text);
+  --bs-dropdown-border-color: var(--ds-line);
+  --bs-dropdown-link-hover-bg: var(--ds-bg-hover);
+  --bs-dropdown-link-active-bg: var(--ds-bg-active);
+  --bs-table-bg: transparent;
+  --bs-table-color: var(--ds-text);
+  --bs-table-border-color: var(--ds-line);
+  --bs-table-striped-bg: color-mix(in srgb, var(--ds-text) 4%, transparent);
+  --bs-table-hover-bg: var(--ds-bg-hover);
+}
+
+/* 浅色预设也要告诉系统用浅色滚动条/控件（light canonical，paper 别名同效） */
+[data-theme="light"], [data-theme="paper"] { color-scheme: light; }
+/* ============================================================
+   深色主题下的「纸张预览」降亮度（只影响屏幕，不影响打印/导出）
+   覆盖：政教处公示表、课程表纸面、奖状/教师档案打印纸、AI 文档、校卡 A4 预览
+   ============================================================ */
+@media screen {
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .print-preview-container,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .print-paper,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .ai-sheet,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .preview-a4 {
+    filter: brightness(.72) contrast(.98);
+  }
+}
+
+/* ============================================================
+   深色主题下的「墨迹在纸上」类图片：文件头（红头/蓝头）、公章、校徽
+   这类图片本身是不透明白底 + 单色墨迹。深色纸上直接放会出现一条白块，
+   这里把明度反转、色相还原（invert + hue-rotate 180°），白底变近黑，
+   再用 screen 混合让近黑融入深色纸面，墨迹变成浅色线条。
+   只作用于屏幕；打印与导出（克隆文档切回 light）不受影响。
+   ============================================================ */
+@media screen {
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .dh-pv-head,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .tdh-pv-head,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-letterhead img,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .dh-pv-seal,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .tdh-pv-seal,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .notice-paper .nd-redhead-img img,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .notice-paper .nd-seal {
+    filter: invert(1) hue-rotate(180deg) contrast(1.05);
+    mix-blend-mode: screen;
+  }
+  /* 公章原本就半透明，反转后再压一档，避免夜间太抢眼 */
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .notice-paper .nd-seal {
+    opacity: .3;
+  }
+  /* 界面里的校徽（学校信息设置预览、关于系统）同样是不透明白底图，一并处理 */
+  :root:not([data-theme="light"]):not([data-theme="paper"]) #schoolLogoPreview,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .about-logo {
+    filter: invert(1) hue-rotate(180deg);
+    mix-blend-mode: screen;
+  }
+}
+
+/* ============================================================
+   深色主题下的「课程表」纸面：与登记表预览同一套深色纸 + 浅色字
+   课程表源码里是硬编码白纸黑字（为了与 Excel 导出一致），这里在深色
+   主题下整张重绘；打印与导出不受影响（@media screen）。
+   ============================================================ */
+@media screen {
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet {
+    background: #161b24;
+    border-color: #46536a;
+    color: #e7ecf4;
+  }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-letterhead { background: #161b24; }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-letterhead-title { color: #ff6f6f; }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-subrow {
+    background: #161b24;
+    color: #e7ecf4;
+    border-color: #46536a;
+  }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table th,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td {
+    border-color: #46536a;
+    color: #e7ecf4;
+  }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table th { background: #1c232e; }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table th.kb-th-time,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table th.kb-th-period,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.kb-time,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.kb-plabel {
+    background: #1c232e;
+    color: #e7ecf4;
+  }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.cell,
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.kb-list-cell { background: #161b24; }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.kb-list-cell { color: #c3cddb; }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table tr.kb-break td {
+    background: #1c232e;
+    color: #a8b4c4;
+    border-color: #46536a;
+  }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.cell:hover {
+    background: #1f2a3a;
+    outline: 1px solid #4f7fbf;
+    outline-offset: -1px;
+  }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.cell.empty { background: #161b24; color: #5a6678; }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.cell.self-study { background: #2a2314; color: #e0b865; }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.cell.conflict { background: #2c1a1c; color: #ff8f8f; }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .kb-table td.cell.friday-off {
+    background: repeating-linear-gradient(135deg, #191f29 0 12px, #1e2530 12px 24px);
+    color: #78849a;
+  }
+  :root:not([data-theme="light"]):not([data-theme="paper"]) .kb-sheet .tt-friday-off { color: #78849a; }
+}

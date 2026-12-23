@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="sj-shell sj-hiding">
+<head>
+<meta charset="utf-8">
+
+<!--sj-theme-preload--><script>(function(){try{
+var K='sj_theme_pref',raw='';
+try{raw=localStorage.getItem('__sj_theme_mirror')||''}catch(e){}
+try{if(!raw)raw=localStorage.getItem(K)||''}catch(e){}
+if(!raw){try{var m=document.cookie.match(new RegExp('(?:^|; )'+K+'=([^;]*)'));if(m)raw=decodeURIComponent(m[1])}catch(e){}}
+var p={};try{p=JSON.parse(raw||'{}')||{}}catch(e){}
+if(p.v!==3)p={};
+var t=p.theme||'ink';
+if(t==='auto'){t=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)?'ink':'light'}
+if(t==='paper')t='light';
+if(t==='dark')t='ink';
+if(t==='green')t='forest';
+if(t==='orange')t='amber';
+var BG={ink:'#0e1116',graphite:'#121416',navy:'#0b1017',wine:'#120e10',forest:'#0d1211',amber:'#13100c',light:'#f1f4f8'};
+if(!BG[t])t='ink';
+var A={brass:1,copper:1,teal:1,green:1,steel:1,crimson:1,sand:1,slate:1};
+var F={compact:1,std:1,comfort:1,large:1};
+var r=document.documentElement;
+r.setAttribute('data-theme',t);
+r.setAttribute('data-accent',A[p.accent]?p.accent:'brass');
+r.setAttribute('data-font',F[p.font]?p.font:'std');
+r.style.backgroundColor=BG[t];
+try{r.style.setProperty('color-scheme',t==='light'?'light':'dark')}catch(e){}
+}catch(e){}})();</script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 - 校超市管理系统</title>
+<script src="assets/js/theme-boot.js"></script>
+<link href="assets/lib/bootstrap.min.css" rel="stylesheet">
+<link href="assets/lib/bootstrap-icons.css" rel="stylesheet">
+<link href="assets/css/legacy-shell.css" rel="stylesheet">
+<link rel="icon" type="image/png" href="tupian/xuexiaoLOGO.png">
+    <script src="assets/js/legacy-shell-boot.js"></script>
+</head>
+<body>
+<div id="sjTitleBar"><img class="sj-tb-logo" src="校超市.ico" alt=""><span class="sj-tb-brand">校超市管理系统</span><button type="button" class="sj-tb-btn" data-act="settings">设置</button><button type="button" class="sj-tb-btn" data-act="about" style="min-width:90px">关于应用</button><span class="sj-tb-spacer"></span><button type="button" class="sj-tb-btn sj-tb-win" data-act="min">—</button><button type="button" class="sj-tb-btn sj-tb-win" data-act="max">□</button><button type="button" class="sj-tb-btn sj-tb-win" data-act="close">✕</button></div>
+<div id="app-loading" style="position:fixed;inset:0;background:#f5f6fa;display:flex;align-items:center;justify-content:center;z-index:99999;font-size:16px;color:#888;">加载中…</div>
+<div id="app"></div>
+<script src="assets/lib/jquery.min.js"></script>
+<script src="assets/lib/bootstrap.bundle.min.js"></script>
+<script src="assets/js/common.js"></script>
+<script src="assets/js/legacy-auth.js"></script>
+<script src="assets/js/pages/login.js"></script>
+<script src="assets/js/legacy-boot.js"></script>
+<script src="assets/js/legacy-sysmodal.js"></script>
+<script src="assets/js/legacy-titlebar.js"></script>
+</body>
+</html>

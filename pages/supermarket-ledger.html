@@ -1,0 +1,3378 @@
+<!DOCTYPE html>
+<!--
+ * ===================================================================
+ * supermarket-ledger.html  超市台账管理
+ *
+ * 用于记录超市商品的进货/销售/库存，并自动计算盈利。
+ *
+ * 表格结构（每行一个商品）：
+ *   序号 | 商品名称 | 上学期库存 | 进货数量（按学期月份展开：第一学期 9/10/11/12/1月，第二学期 3/4/5/6/7月）| 总数量 | 进货单价
+ *        | 货物总金额 | 销售数量 | 剩余数量 | 销售单价 | 销售金额 | 余下金额 | 盈利 | 备注
+ *
+ * 数据模型（sj_supermarket_ledger，按学期隔离）：
+ *   {
+ *     id: 唯一ID,
+ *     term: 学期,
+ *     code: 商品编号（CS-0001，系统自动生成，唯一；CS = 超市）,
+ *     name: 商品名称,
+ *     prevStock: 上学期期末剩余数量（新学期自动从上学期同步）,
+ *     costTotal: 进货总价（元，手动录入；系统据此自动算出进货单价）,
+ *     purchase: { "1": {qty}, "2": {...}, ... },  // 各月进货数量（按学期月份 1~5 默认对应 9/10/11/12/1月 或 3/4/5/6/7月；可扩展到更多次，兼容旧数据可能含price字段）
+ *     saleQty: 销售数量,
+ *     salePrice: 销售单价,
+ *     expiredQty: 过期/损坏数量,
+ *     expiredAmount: 过期/损坏金额,
+ *     countedRemaining: 盘点剩余数量（手动录入实存；未录入时按公式自动算）,
+ *     remark: 备注（记录过期/损坏的具体情况）,
+ *     createdAt, updatedAt
+ *   }
+ *
+ * 计算字段（自动派生，不落库）：
+ *   totalQty    = prevStock + ∑各次进货数量
+ *   costPrice  = costTotal ÷ ∑各次进货数量（系统自动计算；旧数据按 costPrice 或各次单价兼容）
+ *   totalAmount = totalQty × costPrice
+ *   remainingQty  = countedRemaining（已盘点）｜ totalQty - saleQty - expiredQty（未盘点时自动算）
+ *   saleAmount  = saleQty × salePrice
+ *   remainingAmount = remainingQty × salePrice
+ *   profit      = saleAmount - saleQty × costPrice - expiredAmount
+ *
+ * 学期间同步：
+ *   新学期首次打开页面时，自动从上学期的每条商品记录中取"剩余数量"作为新学期的"上学期库存"
+ *   同一商品名称在新学期会自动创建一条新记录（仅同步库存数量）
+ *
+ * 操作：新增/编辑商品、录入各次进货数量、登记进货单价/销售数量与单价、登记过期/损坏、导出Excel
+ * ===================================================================
+-->
+<html lang="zh-CN" data-theme="ink" data-accent="brass" data-font="std" class="sj-shell sj-hiding">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>超市台账 - 校超市管理系统</title>
+    <!-- 主题首屏同步：必须在样式之前执行，避免先白后黑 -->
+    <script src="../assets/js/theme-boot.js"></script>
+    <script src="../assets/js/shell-cache.js"></script>
+    <link href="../assets/lib/bootstrap.min.css" rel="stylesheet">
+    <link href="../assets/lib/bootstrap-icons.css" rel="stylesheet">
+    <link href="../assets/css/theme.css?v=20261205d" rel="stylesheet">
+    <link href="../assets/css/ds.css?v=20261204m" rel="stylesheet">
+    <link href="../assets/css/legacy-shell.css" rel="stylesheet">
+    <link rel="icon" type="image/png" href="../tupian/xuexiaoLOGO.png">
+    <script src="../assets/js/legacy-shell-boot.js"></script>
+    <style>
+      /* 按月视图「新增商品」用精简表单：隐藏成本价、累计销量、过期/损坏、备注等与当月录入无关的字段 */
+      .sl-simple .sl-hide-simple{display:none!important}
+      /* 超市台账私有：仅令牌；内联编辑 / 进货输入 / 备注 / 统计 / 汇总吸底 / 进货批次网格 */
+      /* 搜索框宽度固定：刷新时先被 flex 拉长、再被脚本收窄，会产生“拉长”闪现 */
+      .panel-toolbar > .search-box{flex:0 0 auto;min-width:0;flex-wrap:nowrap;flex-shrink:0}
+      #sl-search{flex:0 0 280px;width:280px;max-width:280px}
+      /* 搜索框内不再有「清除」按钮，只靠 Esc 清空 */
+      /* 表格按 1100px 设计宽度打底（商品编号/商品名称已加宽，操作列要装得下编辑+删除）：
+         窗口变窄时出现横向滚动条，而不是把每列压扁、数字被裁成省略号（“…”）。 */
+      .sl-table{table-layout:fixed;width:100%;min-width:1300px}
+      /* 双行表头整体吸顶：整个 thead 一起 sticky，两行永远在同一条基线上。
+         原来给第二行（月份）单独算 top 偏置，浏览器会把月份行按偏置上移，
+         结果表头下半部的表格线与下面数据列错开——这就是“月份偏下 / 线对不齐”的原因。 */
+      .sl-table > thead{position:sticky;top:0;z-index:5;background:var(--ds-table-head-bg,var(--ds-bg-elev-2))}
+      .sl-table > thead > tr > th{background:var(--ds-table-head-bg,var(--ds-bg-elev-2))}
+      .sl-table > thead > tr > th{text-align:center!important;white-space:normal;line-height:1.3;padding:4px 2px;font-size:12px;font-weight:600}
+      .sl-table > tbody > tr > td{text-align:center!important}
+      .sl-table > tbody > tr > td.sl-sum-head,.sl-table > tbody > tr > td[colspan]{text-align:center!important}
+      .sl-table > tbody > tr > td.sl-sum-head{text-align:left!important}
+      .sl-table th{text-align:center;overflow:hidden;white-space:normal;line-height:1.3;padding:4px 2px}
+      /* 操作列吸附在右侧：表格需要横向滚动时，「编辑 / 删除」两个按钮始终可见，不会被滚出屏幕 */
+      .sl-table > thead > tr:first-child > th:last-child{position:sticky;right:0;z-index:6;background:var(--ds-table-head-bg,var(--ds-bg-elev-2));box-shadow:-1px 0 0 var(--ds-line)}
+      /* 综合视图表头第二行（9月…1月）不跟着吸右，否则月份标题会浮到操作列上方 */
+      .sl-table > thead > tr:not(:first-child) > th:last-child{position:static!important;right:auto!important;box-shadow:none!important}
+      .sl-table > tbody > tr:not(.sl-summary-row):not(.sl-profit-row) > td:last-child{position:sticky;right:0;z-index:3;background:var(--ds-bg-elev-1);box-shadow:-1px 0 0 var(--ds-line)}
+      .sl-table > tbody > tr:not(.sl-summary-row):not(.sl-profit-row):nth-child(even) > td:last-child{background:color-mix(in srgb,var(--ds-text) 3.5%,var(--ds-bg-elev-1))}
+      .sl-table > tbody > tr:not(.sl-summary-row):not(.sl-profit-row):hover > td:last-child{background:var(--ds-bg-hover)}
+      /* 数字/文字放不下时直接裁掉，不再显示“…”（省略号会让人误以为是数据） */
+      .sl-table td{text-align:center;overflow:hidden;text-overflow:clip;white-space:nowrap}
+      .sl-table th .sl-bd-cnt{overflow:visible}
+      .sl-cell{width:100%;box-sizing:border-box;border:1px solid transparent;background:transparent;padding:2px 4px;font-size:var(--ds-fs-sm);border-radius:var(--ds-r-2);color:var(--ds-text);line-height:18px;text-align:center}
+      .sl-cell:hover{border-color:var(--ds-line-2);background:var(--ds-bg-hover)}
+      .sl-cell:focus{border-color:var(--ds-accent);background:var(--ds-bg-elev-2);outline:0;box-shadow:var(--ds-ring)}
+      .sl-cell::placeholder{color:var(--ds-text-3)}
+      td .sl-cell[data-f="name"]{font-weight:600}
+      .sl-purchase-input,.sl-remaining-input,.sl-mqty-input,.sl-profit-cost-input,.sl-prev-input,.sl-loss-input{width:100%;box-sizing:border-box;min-width:38px;border:1px solid var(--ds-line);border-radius:var(--ds-r-2);padding:2px 4px;text-align:center;font-size:var(--ds-fs-xs);font-weight:700;background:var(--ds-bg-elev-1);color:var(--ds-accent)}
+      .sl-purchase-input:focus,.sl-remaining-input:focus,.sl-mqty-input:focus,.sl-prev-input:focus,.sl-loss-input:focus{outline:0;border-color:var(--ds-accent);background:var(--ds-bg-elev-2);box-shadow:var(--ds-ring)}
+      .sl-purchase-input.has-value,.sl-remaining-input.has-value,.sl-mqty-input.has-value,.sl-profit-cost-input.has-value,.sl-prev-input.has-value,.sl-loss-input.has-value{color:var(--ds-danger);font-weight:700}
+      .sl-prev-locked{font-weight:700;color:var(--ds-accent);cursor:not-allowed}
+      .sl-loss-locked{font-weight:700;color:var(--ds-text-3);cursor:not-allowed}
+      /* 表格内输入框一律吃满格子宽度：原来按内联宽度(76px)溢到格子外，被 td 裁掉后
+         会露出半截数字/上下箭头，看上去就是一串小点。 */
+      .sl-table td .sl-cell,
+      .sl-table td .sl-purchase-input,
+      .sl-table td .sl-mqty-input,
+      .sl-table td .sl-remaining-input,
+      .sl-table td .sl-loss-input,
+      .sl-table td .sl-prev-input{width:100%!important;max-width:100%;min-width:0!important;box-sizing:border-box}
+      /* 去掉数字框的上下箭头（在窄列里只露出一两个小点，容易被当成“…”） */
+      .sl-table input[type="number"]{-moz-appearance:textfield;appearance:textfield}
+      .sl-table input[type="number"]::-webkit-outer-spin-button,
+      .sl-table input[type="number"]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+      .sl-remark-cell{padding:4px 6px;cursor:pointer;transition:background .15s}
+      .sl-remark-cell:hover{background:var(--ds-bg-hover);outline:1px dashed var(--ds-warn);outline-offset:-1px}
+      .sl-remark-cell-clickable{user-select:none}
+      .sl-loss-badge{font-size:var(--ds-fs-xs);line-height:1.4;padding:2px 4px;border-radius:var(--ds-r-2);background:color-mix(in srgb,var(--ds-warn) 16%,transparent);border-left:2px solid var(--ds-warn);color:var(--ds-warn)}
+      .sl-remark-preview{font-size:var(--ds-fs-xs);color:var(--ds-text-2);line-height:1.3;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .sl-remark-empty-hint{font-size:var(--ds-fs-xs);color:var(--ds-text-3);font-style:italic}
+      .sl-loss-auto-amt{color:var(--ds-danger);font-weight:700;font-size:var(--ds-fs-md)}
+      .sl-loss-auto-amt .hint{font-weight:400;font-size:var(--ds-fs-xs);color:var(--ds-text-3)}
+      /* 吸底合计行必须是不透明底色，否则会被 ds.css 的 td 背景规则冲掉，露出下面行的文字 */
+      .sl-table > tbody > tr.sl-summary-row > td{background:var(--ds-bg-elev-2)!important;background-color:var(--ds-bg-elev-2)!important;font-weight:700;color:var(--ds-text-2);position:sticky;bottom:var(--sl-profit-h,41px);z-index:6;box-shadow:0 0 0 1px var(--ds-bg-elev-2)}
+      /* 合计行左端：合计文字 + 「增加行」按钮同排，不再单独占一行（那一行会被吸附的盈利行盖住） */
+      .sl-sum-head{white-space:nowrap;text-align:left}
+      .sl-sum-head .sl-addrow-inline{margin-left:10px;font-weight:600;padding:2px 9px;font-size:var(--ds-fs-xs);line-height:1.5;vertical-align:middle}
+      .sl-table > tbody > tr.sl-profit-row > td{position:sticky;bottom:0;z-index:7;background:color-mix(in srgb,var(--ds-warn) 14%,var(--ds-bg-elev-1))!important;background-color:color-mix(in srgb,var(--ds-warn) 14%,var(--ds-bg-elev-1))!important;box-shadow:0 0 0 1px var(--ds-bg-elev-1)}
+      .sl-stat-row{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center}
+      /* 子系统外壳适配：
+         1) 统计条与标题同一行、跟在标题右侧（外壳 legacy-shell.css 会强制 .page-header 换行、把统计条撑成全宽网格）；
+         2) 拉回 ds.css 的紧凑表格规格——legacy-shell.css 在 ≥1600px 把单元格内边距放大到 13px、字号 14px，
+            行高被撑到 59px，默认 17 行只能露出 12 行。 */
+      .page-header.sl-head{flex-wrap:nowrap!important;align-items:center}
+      .page-header.sl-head .page-head-text{flex-wrap:nowrap!important;align-items:center;gap:16px}
+      .page-header.sl-head .sl-summary-bar{flex:1 1 auto;min-width:0;width:auto}
+      .page-header.sl-head .sl-stat-row{display:flex!important;flex-wrap:wrap;width:auto!important;grid-template-columns:none!important;gap:8px 20px!important;justify-content:flex-start}
+      .page-header.sl-head .sl-stat{white-space:nowrap!important}
+      .page-header.sl-head .sl-stat .lbl{font-size:var(--ds-fs-xs)!important}
+      .page-header.sl-head .sl-stat .val{font-size:var(--ds-fs-lg)!important}
+      @media (min-width:1600px){
+        .sl-table{font-size:13px}
+        .sl-table > thead > tr > th{padding:4px 2px}
+        .sl-table > tbody > tr > td{padding:6px 6px}
+      }
+      /* 外壳 legacy-shell.css 把所有 input/按钮强制成 32px 高，会把行高撑到 45px、17 行只露 16 行；
+         表格内恢复紧凑尺寸（行高 39px，默认 17 行完整可见） */
+      .sl-table .btn{height:26px!important;padding:0 8px!important;font-size:12px!important;line-height:1!important;border-radius:var(--ds-r-2)!important}
+      .sl-table input[type="text"],
+      .sl-table input[type="number"],
+      .sl-table input[type="search"]{height:auto!important;padding:2px 4px!important;font-size:var(--ds-fs-xs)!important;line-height:18px!important}
+      .sl-stat{display:flex;flex-direction:row;align-items:baseline;gap:5px;white-space:nowrap}
+      .sl-stat .lbl{color:var(--ds-text-3);font-size:var(--ds-fs-xs)}
+      .sl-stat .val{font-size:var(--ds-fs-lg);font-weight:700}
+      .sl-stat .v-profit-p{color:var(--ds-ok)}
+      .sl-stat .v-profit-n{color:var(--ds-danger)}
+      .sl-stat .v-blue{color:var(--ds-accent)}
+      .sl-stat .v-orange{color:var(--ds-warn)}
+      .sl-form-row{margin-bottom:12px}
+      .sl-form-row label{font-size:var(--ds-fs-sm);font-weight:500}
+      .sl-purchase-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+      .sl-purchase-grid .month-box{border:1px solid var(--ds-line);border-radius:var(--ds-r-2);padding:8px;background:var(--ds-bg-elev-1)}
+      .sl-purchase-grid .month-box.has-data{background:color-mix(in srgb,var(--ds-accent) 12%,transparent);border-color:var(--ds-accent)}
+      .sl-purchase-grid .month-title{font-size:var(--ds-fs-xs);font-weight:600;color:var(--ds-text-2);margin-bottom:4px}
+      .sl-purchase-grid input{font-size:var(--ds-fs-xs);padding:2px 6px}
+      .sl-empty-row td{padding:0;min-height:200px;vertical-align:middle;color:var(--ds-text-3);font-size:var(--ds-fs-sm);line-height:1.9}
+      .sl-empty-row td .sl-empty-sub{display:block;font-size:var(--ds-fs-xs);color:var(--ds-text-3);opacity:.75}
+      /* 余量未盘点时显示的是账面推算值（括号+斜体+虚线框），避免被误当成已填写 */
+      .sl-table input.sl-mrem-input:placeholder-shown::placeholder{color:var(--ds-text-3);opacity:.55;font-style:italic}
+      .sl-table input.sl-mrem-input:placeholder-shown{border-style:dashed}
+      /* 导入预览：只有一个滚动条（弹窗正文整体滚），表头吸顶 */
+      #slImportModal .modal-body{overflow-y:auto}
+      #sl-imp-detail table thead th{position:sticky;top:0;z-index:2}
+      .sl-act-btns{white-space:nowrap}
+      .sl-addrow-bar{display:flex;align-items:center;justify-content:center;gap:10px;padding:8px;border-top:1px solid var(--ds-line);background:var(--ds-bg-elev-1)}
+      .sl-addrow-bar .tip{color:var(--ds-text-3);font-size:var(--ds-fs-xs)}
+      .sl-bd-cnt{display:inline-block;min-width:16px;padding:0 4px;border-radius:9px;background:var(--ds-bg-elev-3);color:var(--ds-danger);font-size:var(--ds-fs-xs);font-weight:700;line-height:16px}
+      .sl-bd-cnt:empty{display:none}
+      .col-profit{color:var(--ds-ok);font-weight:700}
+      .col-profit-neg{color:var(--ds-danger);font-weight:700}
+      .col-expired{color:var(--ds-warn);font-size:var(--ds-fs-xs)}
+    </style>
+</head>
+<body>
+<div id="sjTitleBar"><img class="sj-tb-logo" src="../校超市.ico" alt=""><span class="sj-tb-brand">校超市管理系统</span><button type="button" class="sj-tb-btn" data-act="settings">设置</button><button type="button" class="sj-tb-btn" data-act="about" style="min-width:90px">关于应用</button><span class="sj-tb-spacer"></span><button type="button" class="sj-tb-btn sj-tb-win" data-act="min">—</button><button type="button" class="sj-tb-btn sj-tb-win" data-act="max">□</button><button type="button" class="sj-tb-btn sj-tb-win" data-act="close">✕</button></div>
+<div id="app"></div>
+
+<!-- 新增/编辑 商品 弹窗 -->
+<div class="modal fade" id="slProductModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="sl-product-modal-title">新增商品</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+      </div>
+      <div class="modal-body">
+        <div class="row g-2">
+          <div class="col-md-6 sl-form-row">
+            <label class="form-label">商品名称 <span class="text-danger">*</span></label>
+            <input type="text" class="form-control" id="sl-f-name" placeholder="如：矿泉水、面包、铅笔">
+          </div>
+          <div class="col-md-3 sl-form-row">
+            <label class="form-label">销售单价（元）</label>
+            <input type="number" step="0.01" min="0" class="form-control" id="sl-f-salePrice" placeholder="卖给学生的价格">
+          </div>
+          <div class="col-md-3 sl-form-row sl-hide-simple">
+            <label class="form-label">上学期库存单价（元）</label>
+            <input type="number" step="0.01" min="0" class="form-control" id="sl-f-costPrice" placeholder="按上学期的进货价">
+          </div>
+        </div>
+
+        <h6 id="sl-purchase-title" class="fw-bold mb-2">各次进货记录（数量）</h6>
+        <div class="sl-purchase-grid" id="sl-purchase-grid">
+          <!-- 动态生成当前学期的进货批次（可通过工具栏按钮增加/减少） -->
+        </div>
+
+        <div class="row g-2 sl-hide-simple">
+          <div class="col-md-3 sl-form-row">
+            <label class="form-label">销售数量</label>
+            <input type="number" step="1" min="0" class="form-control" id="sl-f-saleQty" placeholder="累计已售">
+          </div>
+          <div class="col-md-3 sl-form-row">
+            <label class="form-label">过期/损坏数量</label>
+            <input type="number" step="1" min="0" class="form-control" id="sl-f-expiredQty" placeholder="坏掉的数量">
+          </div>
+          <div class="col-md-3 sl-form-row">
+            <label class="form-label">过期/损坏金额（元）</label>
+            <input type="number" step="0.01" min="0" class="form-control" id="sl-f-expiredAmount" placeholder="损失的金额">
+          </div>
+          <div class="col-md-3 sl-form-row">
+            <label class="form-label">备注</label>
+            <input type="text" class="form-control" id="sl-f-remark" placeholder="记录过期/损坏原因等">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" id="sl-btn-save-product">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 过期/损坏 登记 小弹窗 -->
+<div class="modal fade" id="slLossModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered modal-sm">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">过期 / 损坏登记</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+      </div>
+      <div class="modal-body">
+        <div id="sl-loss-goods-name" style="font-size:12px;color:var(--ds-text-3);margin-bottom:6px;"></div>
+        <div style="font-size:11px;color:var(--ds-text-3);margin-bottom:10px;">
+          进货单价 <span id="sl-loss-avgcost" style="font-weight:700;color:var(--ds-accent);">0.00</span>，金额自动按 <b>数量 × 进货单价</b> 计算
+        </div>
+
+        <div class="row g-2 mb-3">
+          <div class="col-6">
+            <label class="form-label" style="font-size:12px;color:var(--ds-danger);font-weight:600;">过期数量（件）</label>
+            <input type="number" min="0" step="1" class="form-control form-control-sm" id="sl-loss-expired-qty" placeholder="0">
+            <div style="font-size:11px;color:var(--ds-text-3);margin-top:2px;">
+              自动金额：<span class="sl-loss-auto-amt"><span id="sl-loss-expired-amt">0.00</span></span>
+            </div>
+          </div>
+          <div class="col-6">
+            <label class="form-label" style="font-size:12px;color:var(--ds-warn);font-weight:600;">损坏数量（件）</label>
+            <input type="number" min="0" step="1" class="form-control form-control-sm" id="sl-loss-damaged-qty" placeholder="0">
+            <div style="font-size:11px;color:var(--ds-text-3);margin-top:2px;">
+              自动金额：<span class="sl-loss-auto-amt"><span id="sl-loss-damaged-amt">0.00</span></span>
+            </div>
+          </div>
+        </div>
+
+        <div style="background:var(--ds-warn);border-radius:4px;padding:6px 10px;margin-bottom:10px;font-size:12px;">
+          <b>合计损失金额：</b>
+          <span class="sl-loss-auto-amt"><span id="sl-loss-total-amt">0.00</span></span>
+        </div>
+
+        <label class="form-label" style="font-size:12px;">备注</label>
+        <input type="text" class="form-control form-control-sm" id="sl-loss-remark" placeholder="如：淋雨受潮 / 学生摔坏 / 保质期过等">
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="sl-btn-save-loss">确定</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 导入预览确认弹窗 -->
+<div class="modal fade" id="slImportModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">超市台账导入确认</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+      </div>
+      <div class="modal-body">
+        <div id="sl-imp-summary"></div>
+        <div id="sl-imp-error"></div>
+        <div id="sl-imp-warn"></div>
+        <div id="sl-imp-detail"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="sl-imp-ok">确认导入</button>
+      </div>
+    </div>
+  </div>
+</div>
+<input type="file" id="slImportFile" accept=".xlsx,.xls" style="display:none;">
+
+<script src="../assets/lib/jquery.min.js"></script>
+<script src="../assets/lib/bootstrap.bundle.min.js"></script>
+<script src="../assets/js/common.js?v=20261206d"></script>
+<script src="../assets/js/legacy-auth.js"></script>
+<script src="../assets/js/legacy-modals.js"></script>
+<script src="../assets/js/office-notice.js"></script>
+<script src="../assets/js/legacy-dropdown.js"></script>
+<script src="../assets/js/legacy-sysmodal.js"></script>
+<script src="../assets/js/sj-datepicker.js?v=20261204m"></script>
+<script src="../assets/js/layout.js?v=20261205a"></script>
+<script src="../assets/js/data-package.js"></script>
+<script src="../assets/js/theme-switcher.js?v=20261201"></script>
+<script src="../assets/js/ui.js?v=20261201c"></script>
+<!-- xlsx-js-style（Excel导入导出，与伙食费/名册页共用同一套库） -->
+<script src="../assets/lib/xlsx.bundle.js"></script>
+<script src="../assets/js/excel-export.js?v=20261204m"></script>
+<script>
+/**
+ * 超市台账 页面逻辑
+ */
+(function () {
+    'use strict';
+
+    var TERM_KEY = 'sj_supermarket_ledger';
+    var BATCH_KEY = 'sj_supermarket_ledger_batches';  // 各学期的进货批次数量
+    var OVERRIDE_KEY = 'sj_supermarket_ledger_override';  // 手动覆盖值（如进货单总金额合计）
+
+    /** 获取当前学期的手动覆盖配置 */
+    function getOverride() {
+        var term = SJ.Utils.getCurrentTerm();
+        if (!term) return {};
+        var all = safeGet(OVERRIDE_KEY, {});
+        return all[term] || {};
+    }
+    /** 保存当前学期的手动覆盖配置 */
+    function setOverride(patch) {
+        var term = SJ.Utils.getCurrentTerm();
+        if (!term) return;
+        var all = safeGet(OVERRIDE_KEY, {});
+        all[term] = Object.assign({}, all[term] || {}, patch);
+        safeSet(OVERRIDE_KEY, all);
+    }
+
+    // 进货按学期月份登记：1~5 对应当前学期的 5 个月份（第一学期 9/10/11/12/1月，第二学期 3/4/5/6/7月）；
+    // 超过 5 次的扩展批次仍用「第N次」展示，便于按需录入补充进货
+    var CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十',
+        '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十',
+        '二十一', '二十二', '二十三', '二十四', '二十五', '二十六', '二十七', '二十八', '二十九', '三十'];
+
+    /** 当前学期对应的进货月份列表：第一学期 [9,10,11,12,1]，第二学期 [3,4,5,6,7]（与伙食费/德育管理一致） */
+    function getTermMonths() {
+        var term = SJ.Utils.getCurrentTerm();
+        if (!term) { // 未设置学期时按今天推算，保证按月查看能定位当前月
+            var m = new Date().getMonth() + 1;
+            return (m >= 8 || m === 1) ? [9, 10, 11, 12, 1] : [3, 4, 5, 6, 7];
+        }
+        return term.indexOf('第一学期') >= 0 ? [9, 10, 11, 12, 1] : [3, 4, 5, 6, 7];
+    }
+
+    /** 获取当前学期的进货批次数量（默认 5，按学期月份；可扩展到 99；兼容旧数据中已存在的高批次） */
+    function getBatchCount() {
+        var term = SJ.Utils.getCurrentTerm();
+        if (!term) return 5;
+        if (_slBatchCountCache && _slBatchCountCache.term === term) return _slBatchCountCache.v;
+        var all = safeGet(BATCH_KEY, {});
+        var n = parseInt(all[term], 10);
+        if (!n || n < 5) n = 5;   // 最少 5 次（学期月份）
+        if (n > 99) n = 99;       // 最多 99 次
+        // 兼容旧数据：若当前学期商品记录中存在更高批次的进货数据，扩展到该最大批次（避免历史数据被隐藏）
+        var data = safeGet(TERM_KEY, {});
+        var list = (data && data[term]) || [];
+        list.forEach(function (item) {
+            var purchase = (item && item.purchase) || {};
+            Object.keys(purchase).forEach(function (k) {
+                var kn = parseInt(k, 10);
+                if (!isNaN(kn) && kn > n) n = kn;
+            });
+        });
+        _slBatchCountCache = { term: term, v: n };
+        return n;
+    }
+    /** 第 n 次进货的标签：1~5 取学期月份（如 9月）；6 及以上取「第N次」（CN_NUM 序号或阿拉伯数字） */
+    function getBatchLabel(n) {
+        var months = getTermMonths();
+        if (n >= 1 && n <= months.length) return months[n - 1] + '月';
+        if (n >= 1 && n <= CN_NUM.length) return '第' + CN_NUM[n - 1] + '次';
+        return '第' + n + '次';
+    }
+
+    /** 金额格式化：保留最多两位小数，去掉末尾多余的 0（如 ￥4990.00 → ￥4990，￥288.80 → ￥288.8） */
+    function fmtMoney(n) {
+        if (n === null || n === undefined || isNaN(n)) return '0';
+        return String(Number(n.toFixed(2)));
+    }
+
+    /** safeParse localStorage */
+    function safeGet(key, def) {
+        try {
+            var raw = localStorage.getItem(key);
+            if (!raw) return def;
+            return JSON.parse(raw);
+        } catch (e) { return def; }
+    }
+    /** 热点读取缓存：getBatchCount 每次会 JSON.parse 整份台账，切换月份时被逐行反复调用，
+     *  缓存后整次重绘只解析一次；台账/批次写入（safeSet）时清空 */
+    var _slBatchCountCache = null;
+    function safeSet(key, val) {
+        try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+        if (key === TERM_KEY || key === BATCH_KEY) _slBatchCountCache = null;
+    }
+
+    /** 读取当前学期的台账数据 */
+    function getCurrentData() {
+        var term = SJ.Utils.getCurrentTerm();
+        if (!term) return [];
+        var all = safeGet(TERM_KEY, {});
+        var list = all[term] || [];
+        // 老数据没有商品编号时按登记顺序补 CS-0001…（编号规则：CS = 超市）
+        if (list.length && ensureCodes(list)) setCurrentData(list);
+        return list;
+    }
+    /** 保存当前学期的台账数据 */
+    function setCurrentData(list) {
+        var term = SJ.Utils.getCurrentTerm();
+        if (!term) return;
+        var all = safeGet(TERM_KEY, {});
+        all[term] = list;
+        safeSet(TERM_KEY, all);
+    }
+
+    /** 商品编号：CS-0001，取现有编号最大序号 +1 */
+    function nextCode(list) {
+        var max = 0;
+        (list || []).forEach(function (it) {
+            var m = String((it && it.code) || '').match(/^CS-(\d+)$/i);
+            if (m) max = Math.max(max, parseInt(m[1], 10));
+        });
+        return 'CS-' + ('000' + (max + 1)).slice(-4);
+    }
+    /** 给缺编号的记录补号，返回是否有改动（只补空号，不动已有编号） */
+    function ensureCodes(list) {
+        if (!list || !list.length) return false;
+        var dirty = false;
+        var max = 0;
+        list.forEach(function (it) {
+            var m = String((it && it.code) || '').match(/^CS-(\d+)$/i);
+            if (m) max = Math.max(max, parseInt(m[1], 10));
+        });
+        list.forEach(function (it) {
+            if (!it) return;
+            var c = String(it.code || '').trim();
+            if (!c) { it.code = 'CS-' + ('000' + (++max)).slice(-4); dirty = true; }
+        });
+        return dirty;
+    }
+
+    /** 获取上一个学期（用于同步库存） */
+    function getPrevTerm(currentTerm) {
+        var terms = SJ.Utils.listTerms();
+        if (!currentTerm || terms.length < 2) return null;
+        var idx = terms.indexOf(currentTerm);
+        if (idx <= 0) return null;
+        return terms[idx - 1];
+    }
+
+    /** 新学期同步：从上学期剩余数量 → 新学期上学期库存 */
+    function ensurePrevStockSynced() {
+        var term = SJ.Utils.getCurrentTerm();
+        if (!term) return;
+
+        var all = safeGet(TERM_KEY, {});
+        var prevTerm = getPrevTerm(term);
+
+        // 如果上学期没有数据，无需同步
+        if (!prevTerm || !all[prevTerm] || all[prevTerm].length === 0) return;
+
+        // 当前学期已有的记录（保留已存在的 prevStock 不覆盖）
+        var currentList = all[term] || [];
+        var currentByName = {};
+        currentList.forEach(function (item) { currentByName[item.name] = item; });
+
+        var changed = false;
+        all[prevTerm].forEach(function (prev) {
+            // 计算上学期剩余数量
+            var prevRemaining = calcRemainingQtyFinal(prev);
+            if (currentByName[prev.name]) {
+                var cur = currentByName[prev.name];
+                // 已存在该商品，如果 prevStock 为 0 则从上学期同步
+                if (!cur.prevStock || cur.prevStock === 0) {
+                    cur.prevStock = prevRemaining;
+                    // 结转数量 >0 才算「系统同步值」→ 本学期只读；结转为 0 等于没货，仍允许手工录入
+                    cur.prevStockSynced = prevRemaining > 0;
+                    if (cur.prevStockSynced) cur.prevStockFrom = prevTerm;
+                    changed = true;
+                } else if (!cur.prevStockSynced && prevRemaining > 0 && cur.prevStock === prevRemaining) {
+                    // 旧数据补标记：数量与上学期期末结存一致 → 视为已同步，锁定只读
+                    cur.prevStockSynced = true;
+                    cur.prevStockFrom = prevTerm;
+                    changed = true;
+                }
+            } else {
+                // 新增一条，同步上学期库存
+                currentList.push({
+                    id: SJ.Utils.genId ? SJ.Utils.genId() : ('sl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)),
+                    term: term,
+                    name: prev.name,
+                    prevStock: prevRemaining,
+                    prevStockSynced: prevRemaining > 0,   // 结转 >0 → 只读；结转为 0 允许手工录入
+                    prevStockFrom: prevRemaining > 0 ? prevTerm : undefined,
+                    purchase: {},
+                    saleQty: 0,
+                    salePrice: 0,
+                    expiredQty: 0,
+                    expiredAmount: 0,
+                    damagedQty: 0,
+                    damagedAmount: 0,
+                    remark: '',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                changed = true;
+            }
+        });
+
+        if (changed) {
+            all[term] = currentList;
+            safeSet(TERM_KEY, all);
+        }
+    }
+
+    /** 导入/录入时带了「上学期库存」，把这批结转库存原样补进上学期台账，
+     *  作为该学期的期末结存；这样切到上学期，综合与按月视图都能看到同一批商品与数量
+     *  （假期不经营：数量不变，只是换个学期看得到） */
+    function syncCarryToPrevTerm(force) {
+        var term = SJ.Utils.getCurrentTerm();
+        if (!term) return;
+        var prevTerm = getPrevTerm(term);
+        if (!prevTerm) return;
+        // 每对「新学期→上学期」只回填一次，避免用户在上学期删掉后又自动冒出来
+        var MIRROR_KEY = "sj_sl_carry_mirrored";
+        var mirrored = safeGet(MIRROR_KEY, {});
+        var pairKey = term + "|" + prevTerm;
+        if (!force && mirrored[pairKey]) return;
+        var all = safeGet(TERM_KEY, {});
+        var cur = all[term] || [];
+        if (!cur.length) return;
+        var prevList = all[prevTerm] || [];
+        var byCode = {}, byName = {};
+        var keyOfCode = function (v) { return v ? String(v).trim().toUpperCase() : ''; };
+        var keyOfName = function (v) { return v ? String(v).trim() : ''; };
+        prevList.forEach(function (it) {
+            var kc = keyOfCode(it.code), kn = keyOfName(it.name);
+            if (kc) byCode[kc] = it;
+            if (kn) byName[kn] = it;
+        });
+        var added = 0;
+        cur.forEach(function (it) {
+            var carry = it.prevStock || 0;
+            if (carry <= 0) return;
+            var kc = keyOfCode(it.code), kn = keyOfName(it.name);
+            // 上学期已有该商品（按编号或名称匹配）→ 保留它的真实进销存，不覆盖
+            if ((kc && byCode[kc]) || (kn && byName[kn])) return;
+            // 只落在上学期最后一个月（学期末）：前面几个月不挂这笔数，避免整学期每月都显示同一个库存
+            var mons = (String(prevTerm).indexOf('第一学期') >= 0) ? [9, 10, 11, 12, 1] : [3, 4, 5, 6, 7];
+            var lastIdx = mons.length;   // 批次序号（第二学期：3月=1…7月=5）
+            var months = {};
+            months[lastIdx] = { carry: carry, counted: carry };
+            var rec = {
+                id: SJ.Utils.genId ? SJ.Utils.genId() : ('sl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)),
+                term: prevTerm,
+                code: it.code || '',
+                name: it.name,
+                prevStock: 0,
+                costPrice: it.costPrice || 0,
+                purchase: {},
+                saleQty: 0,
+                salePrice: it.salePrice || 0,
+                expiredQty: 0,
+                expiredAmount: 0,
+                damagedQty: 0,
+                damagedAmount: 0,
+                months: months,
+                countedRemaining: carry,
+                remark: '上学期期末结存',
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+            };
+            prevList.push(rec);
+            if (kc) byCode[kc] = rec;
+            if (kn) byName[kn] = rec;
+            added++;
+        });
+        mirrored[pairKey] = 1;
+        safeSet(MIRROR_KEY, mirrored);
+        if (added) {
+            all[prevTerm] = prevList;
+            safeSet(TERM_KEY, all);
+        }
+    }
+
+
+    /** 计算总数量 */
+    function calcTotalQty(item) {
+        var purchase = item.purchase || {};
+        var totalPurchaseQty = 0;
+        Object.keys(purchase).forEach(function (m) {
+            totalPurchaseQty += (purchase[m].qty || 0);
+        });
+        return (item.prevStock || 0) + totalPurchaseQty;
+    }
+
+    /** 计算总进货数量（不含上学期库存） */
+    function calcTotalPurchaseQty(item) {
+        var purchase = item.purchase || {};
+        var totalPurchaseQty = 0;
+        Object.keys(purchase).forEach(function (m) {
+            totalPurchaseQty += (purchase[m].qty || 0);
+        });
+        return totalPurchaseQty;
+    }
+
+    /** 取进货总价（用于弹窗回显；兼容旧数据自动推导） */
+    function getCostTotal(item) {
+        if (item.costTotal != null && item.costTotal > 0) return item.costTotal;
+        var purchase = item.purchase || {};
+        var totalPurchaseQty = calcTotalPurchaseQty(item);
+        // 旧版单一进货单价 → 总价 = 单价 × 总进货数量
+        if (item.costPrice != null && item.costPrice > 0 && totalPurchaseQty > 0) {
+            return Math.round(item.costPrice * totalPurchaseQty * 100) / 100;
+        }
+        // 更早的各次单价 → 累加
+        var totalCost = 0;
+        Object.keys(purchase).forEach(function (m) {
+            totalCost += (purchase[m].qty || 0) * (purchase[m].price || 0);
+        });
+        return Math.round(totalCost * 100) / 100;
+    }
+
+    /** 计算进货单价（= 进货总价 ÷ 总进货数量，系统自动计算） */
+    function calcAvgCostPrice(item) {
+        var totalPurchaseQty = calcTotalPurchaseQty(item);
+        // 优先：进货总价 / 总进货数量
+        if (item.costTotal != null && item.costTotal > 0 && totalPurchaseQty > 0) {
+            return Math.round((item.costTotal / totalPurchaseQty) * 100) / 100;
+        }
+        // 兼容旧版单一进货单价
+        if (item.costPrice != null && item.costPrice > 0) {
+            return Math.round(item.costPrice * 100) / 100;
+        }
+        // 兼容更早的各次单价加权平均
+        var purchase = item.purchase || {};
+        var totalQty = item.prevStock || 0;
+        var totalCost = 0;
+        // 扫描上界 = max(当前批次, 已存 purchase 的最大 key)，以防批次减少后遗漏历史数据
+        var scanMax = getBatchCount();
+        Object.keys(purchase).forEach(function (k) {
+            var kn = parseInt(k, 10);
+            if (!isNaN(kn) && kn > scanMax) scanMax = kn;
+        });
+        if (item.prevStock > 0) {
+            var lastPrice = 0;
+            for (var m = scanMax; m >= 1; m--) {
+                if (purchase[m] && purchase[m].price > 0) { lastPrice = purchase[m].price; break; }
+            }
+            // 没有任何进货批次的单价时，用上学期库存的单价（item.costPrice 兼容旧版）
+            if (lastPrice <= 0 && item.costPrice > 0) lastPrice = item.costPrice;
+            totalCost += item.prevStock * lastPrice;
+        }
+        Object.keys(purchase).forEach(function (m) {
+            totalQty += (purchase[m].qty || 0);
+            totalCost += (purchase[m].qty || 0) * (purchase[m].price || 0);
+        });
+        if (totalQty <= 0) return 0;
+        return Math.round((totalCost / totalQty) * 100) / 100;
+    }
+
+    /** 计算货物总金额 = 总数量 × 销售单价 */
+    function calcTotalCost(item) {
+        var totalQty = calcTotalQty(item);
+        if (totalQty <= 0) return 0;
+        var price = item.salePrice || 0;
+        return Math.round(totalQty * price * 100) / 100;
+    }
+
+    /** 是否存在按月登记的进销存数据（分月导入/月视图填写过 销售、盘点剩余、上月库存 任一项） */
+    function hasMonthlyFlow(item) {
+        if (!item.months) return false;
+        for (var k in item.months) {
+            var e = item.months[k];
+            if (e && (e.sale !== undefined || e.counted !== undefined || e.carry !== undefined)) return true;
+        }
+        return false;
+    }
+
+    /** 销售数量（综合口径）：有按月数据时 = 各月销售之和（与分月视图一致）；否则 = 总数量 - 剩余（含盘点覆盖） - 过期 - 损坏 */
+    function calcSaleQtyDisplay(item) {
+        if (hasMonthlyFlow(item)) {
+            var s = 0, n = getBatchCount();
+            for (var m = 1; m <= n; m++) s += getMonthSale(item, m);
+            return s >= 0 ? s : 0;
+        }
+        var totalQty = calcTotalQty(item);
+        var remainingQty = calcRemainingQtyFinal(item);
+        var expiredQty = getEffectiveExpired(item);
+        var damagedQty = getEffectiveDamaged(item);
+        var saleQty = totalQty - remainingQty - expiredQty - damagedQty;
+        return saleQty >= 0 ? saleQty : 0;
+    }
+
+    /** 反推销售金额 = 反推销售数量 × 销售单价 */
+    function calcSaleAmountDisplay(item) {
+        var saleQty = calcSaleQtyDisplay(item);
+        var salePrice = item.salePrice || 0;
+        return Math.round(saleQty * salePrice * 100) / 100;
+    }
+
+
+    /** 计算剩余数量：有按月数据取末月结转（与分月视图一致）；否则已盘点用盘点值，否则按公式自动算 */
+    function calcRemainingQtyFinal(item) {
+        if (hasMonthlyFlow(item)) return computeMonthState(item, getBatchCount()).remaining;
+        if (typeof item.countedRemaining === 'number' && !isNaN(item.countedRemaining)) {
+            return item.countedRemaining;
+        }
+        return calcRemainingQtyAuto(item);
+    }
+
+    /** 计算剩余数量（按公式自动算，不考虑盘点值；用于输入框 placeholder） */
+    function calcRemainingQtyAuto(item) {
+        var total = calcTotalQty(item);
+        var remaining = total - (item.saleQty || 0) - getEffectiveExpired(item) - getEffectiveDamaged(item);
+        return remaining >= 0 ? remaining : 0;
+    }
+
+    /** 综合口径的过期数量：该商品有按月数据则取各月之和，否则取备注弹窗登记的累计值 */
+    function getEffectiveExpired(item) {
+        if (item.months) {
+            var has = false, s = 0;
+            for (var k in item.months) {
+                if (item.months[k] && item.months[k].expired !== undefined) { has = true; s += item.months[k].expired || 0; }
+            }
+            if (has) return s;
+        }
+        return item.expiredQty || 0;
+    }
+
+    /** 综合口径的损坏数量：同上（各月之和优先，否则取累计值） */
+    function getEffectiveDamaged(item) {
+        if (item.months) {
+            var has = false, s = 0;
+            for (var k in item.months) {
+                if (item.months[k] && item.months[k].damaged !== undefined) { has = true; s += item.months[k].damaged || 0; }
+            }
+            if (has) return s;
+        }
+        return item.damagedQty || 0;
+    }
+
+    /** 输入框内容自适应：值较长时放大最小宽度，避免多位数被裁剪隐藏 */
+    function fitInputMinWidth(input) {
+        if (!input) return;
+        var len = String(input.value == null ? '' : input.value).trim().length;
+        if (len > 2) {
+            // 数字宽度约 1ch/位，再加 padding+border 余量；宽度 100% 不变，只抬最小宽度
+            input.style.minWidth = 'calc(' + (len + 1) + 'ch + 14px)';
+        } else {
+            input.style.minWidth = '';
+        }
+    }
+
+    // ========== 按月视图：状态与计算 ==========
+    /** 当前查看的进货批次/月份：0=综合，1..batchCount=对应月份 */
+    // 默认定位到当前月；当前月不在本学期范围（寒暑假）时退回「综合」
+    var currentMonth = (function () {
+        var m = new Date().getMonth() + 1;
+        var idx = getTermMonths().indexOf(m);
+        return idx >= 0 ? idx + 1 : 0; // 批次序号=学期月份顺序
+    })();
+
+    // ========== 搜索 ==========
+    /** 搜索关键字：按商品名称/备注模糊匹配（不区分大小写） */
+    var searchKeyword = '';
+    var pendingRowIds = {};   // 点「增加行」但还没填内容的行（月视图无数据也要显示出来）
+    var lastEditId = null;    // 刚刚录入的那一行：重绘排序时保持它在原位，不要跳到表格顶部
+
+    function matchItemKeyword(item, kw) {
+        var k = String(kw || '').trim().toLowerCase();
+        if (!k) return true;
+        var name = String((item && item.name) || '').toLowerCase();
+        var remark = String((item && item.remark) || '').toLowerCase();
+        return name.indexOf(k) >= 0 || remark.indexOf(k) >= 0;
+    }
+
+    /** 按关键字过滤台账列表 */
+    function filterList(list, kw) {
+        return (list || []).filter(function (it) { return matchItemKeyword(it, kw); });
+    }
+
+    // ========== 行内直接编辑 ==========
+    /** 按内容估算列宽：中文 13px、其它 7px，让列随最长内容自适应 */
+    var CELL_MIN = { name: 104, salePrice: 76 };
+    var CELL_MAX = { name: 340, salePrice: 150 };
+    function cellW(f, text) {
+        var s = String(text === null || text === undefined ? '' : text);
+        var w = 24;
+        for (var i = 0; i < s.length; i++) { w += s.charCodeAt(i) > 255 ? 13 : 7; }
+        var mn = CELL_MIN[f] || 80, mx = CELL_MAX[f] || 260;
+        return Math.max(mn, Math.min(mx, w));
+    }
+    function cellInput(item, f, attrs) {
+        var v = (item[f] === undefined || item[f] === null) ? '' : item[f];
+        return '<input class="sl-cell" data-id="' + item.id + '" data-f="' + f + '" style="width:' + cellW(f, v) + 'px" value="' +
+            SJ.Utils.escape(String(v)) + '" ' + (attrs || '') + '>';
+    }
+    /** 默认占位空行：仅展示，首次输入时才创建记录 */
+    function placeholderRec() {
+        return {
+            id: SJ.Utils.genId ? SJ.Utils.genId() : ('sl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)),
+            term: SJ.Utils.getCurrentTerm(),
+            name: '', code: '', prevStock: 0, costPrice: 0, purchase: {}, saleQty: 0, salePrice: 0,
+            expiredQty: 0, expiredAmount: 0, damagedQty: 0, damagedAmount: 0, remark: '',
+            createdAt: Date.now(), updatedAt: Date.now()
+        };
+    }
+    /** 按 id 取记录；占位空行首次输入时自动建档（调用方负责 setCurrentData） */
+    function ensureItem(id) {
+        var list = getCurrentData();
+        var item = list.find(function (x) { return x.id === id; });
+        if (item) return { list: list, item: item, isNew: false };
+        item = placeholderRec();
+        item.id = id;
+        list.push(item);
+        return { list: list, item: item, isNew: true };
+    }
+    /** 名称/销售单价单元格变化即写入数据 */
+    function saveCell(el) {
+        var $el = $(el);
+        var id = $el.attr('data-id');
+        var f = $el.attr('data-f');
+        if (!id || !f) return;
+        var v = $.trim($el.val());
+        if (f === 'salePrice') v = Math.max(0, parseFloat(v) || 0);
+        if (f === 'code' && v) v = v.toUpperCase();
+        var r = ensureItem(id);
+        var item = r.item, list = r.list;
+        lastEditId = item.id;   // 记住正在录入的行，重绘排序时保持原位
+        if (r.isNew && !v) return;   // 空行未填写内容，不建档
+        // 商品编号唯一：与其它记录的编号重复时拒绝写入并还原
+        if (f === 'code' && v) {
+            var dup = list.some(function (x) { return x.id !== item.id && String(x.code || '').toUpperCase() === v; });
+            if (dup) {
+                SJ.Utils.alert('编号 ' + v + ' 已被其它商品占用，请换一个', 'warning');
+                $el.val(item.code || '');
+                return;
+            }
+        }
+        var _oldVal = item[f];   // 写前原值，重名时用来还原
+        item[f] = v;
+        // 商品名称唯一：重名直接拦下（同一商品建两条档，库存和利润会各算一半）
+        if (f === 'name' && v) {
+            var sameName = list.filter(function (x) {
+                return x.id !== item.id && String(x.name || '').trim() === v;
+            });
+            if (sameName.length) {
+                var dupItem = sameName[0];
+                item.name = _oldVal || '';        // 还原，避免留下重名
+                $el.val(item.name);
+                SJ.Utils.alert('已存在同名商品「' + v + '」（编号 ' + (dupItem.code || '—') +
+                    '），请直接编辑那一条，不要重复建档。<br>点下方按钮可直接定位到该商品所在行。',
+                    'warning',
+                    function () { locateLedgerRow(dupItem.id); },
+                    { okText: '定位到该商品' });
+                return;
+            }
+        }
+        // 填了商品名称但还没有编号 → 自动补一个 CS-xxxx
+        if (f === 'name' && v && !String(item.code || '').trim()) item.code = nextCode(list);
+        item.updatedAt = Date.now();
+        setCurrentData(list);
+        // 按月视图的金额都由单价/名称派生的整行数据，需重绘才准确
+        if (currentMonth >= 1 && currentMonth <= getBatchCount()) { render(); return; }
+        $el.css('width', cellW(f, v) + 'px');
+        updateRowDependentCells(item);
+        updateSummaryRow(list);
+    }
+    /**
+     * 定位到指定商品所在行：清筛选 → 重绘 → 滚到视野中间 → 高亮闪一下 → 名称格获得焦点
+     */
+    function locateLedgerRow(id) {
+        if (!id) return;
+        if (String(searchKeyword || '').trim()) {
+            searchKeyword = '';
+            $('#sl-search').val('');
+        }
+        render();
+        setTimeout(function () {
+            var $row = $('.sl-table tr[data-id="' + id + '"]');
+            if (!$row.length) {
+                SJ.Utils.alert('没在当前视图找到这条商品（可能已被删除，或该月份视图里它没有数据）；切到「综合」再看一下', 'info');
+                return;
+            }
+            var el = $row.get(0);
+            if (el.scrollIntoView) el.scrollIntoView({ block: 'center' });
+            var oldBg = el.style.background;
+            el.style.transition = 'background 0.35s';
+            el.style.background = 'var(--ds-warn, #ffe9a8)';
+            setTimeout(function () { el.style.background = oldBg || ''; }, 1600);
+            var $cell = $row.find('.sl-cell[data-f="name"]');
+            if ($cell.length) { try { $cell[0].focus(); } catch (e) {} }
+        }, 80);
+    }
+    /** 表格下方「增加行」：新增一条空白记录并聚焦商品名称 */
+    function addBlankRow() {
+        var list = getCurrentData();
+        var item = placeholderRec();
+        list.push(item);
+        pendingRowIds[item.id] = true;
+        setCurrentData(list);
+        searchKeyword = '';
+        $('#sl-search').val('');
+        render();
+        var $row = $('.sl-table tr[data-id="' + item.id + '"]');
+        if ($row.length) {
+            $row.find('.sl-cell[data-f="name"]').focus();
+            if ($row.get(0).scrollIntoView) $row.get(0).scrollIntoView({ block: 'nearest' });
+        }
+    }
+
+    function getMonthEntry(item, m) { return ((item.months || {})[m]) || {}; }
+    /** 当月销售：填了当月剩余（盘点）则自动倒推，否则取手动登记值 */
+    function getMonthSale(item, m) { return computeMonthState(item, m).sale; }
+    function getMonthExpired(item, m) { return getMonthEntry(item, m).expired || 0; }
+    function getMonthDamaged(item, m) { return getMonthEntry(item, m).damaged || 0; }
+    /** 上月库存（逐月结转）= 上学期库存 + 之前批次累计进货 − 之前月份累计销售/过期/损坏 */
+    /**
+     * 计算某商品从第1批到第m批的逐月流转，返回第m月的状态。
+     * 当月销售：若该月填了「剩余数量（盘点）」，则倒推 = 上月库存+当月进货−盘点−当月损耗（与综合表口径一致）；
+     * 否则用手动登记的当月销售。
+     */
+    function computeMonthState(item, m) {
+        var purchase = item.purchase || {};
+        var carry = item.prevStock || 0;
+        var state = { carry: carry, inQty: 0, sale: 0, expired: 0, damaged: 0, remaining: carry };
+        for (var k = 1; k <= m; k++) {
+            var inQty = (purchase[k] || {}).qty || 0;
+            var e = getMonthEntry(item, k);
+            var exp = e.expired || 0, dam = e.damaged || 0;
+            // 上月库存：该月有手动/导入的 override 则用 override，否则用结转值
+            var carryIn = carry;
+            var carryOverridden = false;
+            if (typeof e.carry === 'number' && !isNaN(e.carry)) { carryIn = e.carry; carryOverridden = true; }
+            var sale, counted = null;
+            if (typeof e.counted === 'number' && !isNaN(e.counted)) {
+                counted = e.counted;
+                sale = carryIn + inQty - counted - exp - dam;
+                if (sale < 0) sale = 0;
+            } else {
+                sale = e.sale || 0;
+            }
+            var rem = carryIn + inQty - sale - exp - dam;
+            if (rem < 0) rem = 0;
+            state = { carry: carryIn, carryOverridden: carryOverridden, inQty: inQty, sale: sale, expired: exp, damaged: dam, counted: counted, remaining: rem };
+            carry = rem;
+        }
+        return state;
+    }
+    function getMonthCarry(item, m) { return computeMonthState(item, m).carry; }
+    function getMonthInQty(item, m) { return ((item.purchase || {})[m] || {}).qty || 0; }
+    function getMonthInCost(item, m) { return Math.round((((item.purchase || {})[m] || {}).total || 0) * 100) / 100; }
+    /** 当月剩余 = 上月库存 + 当月进货 − 当月销售 − 当月过期 − 当月损坏 */
+    function getMonthRemaining(item, m) {
+        return computeMonthState(item, m).remaining;
+    }
+    /** 当月进货单总金额：手动覆盖优先，否则 = Σ各商品当月进货总价 */
+    function getMonthCostInfo(list, m) {
+        var auto = 0;
+        list.forEach(function (it) { auto += getMonthInCost(it, m); });
+        auto = Math.round(auto * 100) / 100;
+        var map = getOverride().manualCostByMonth || {};
+        var mc = map[m];
+        var hasManual = (typeof mc === 'number' && !isNaN(mc) && mc >= 0);
+        return { auto: auto, eff: hasManual ? Math.round(mc * 100) / 100 : auto, hasManual: hasManual, manual: mc };
+    }
+
+    /** 综合口径的进货单总金额（学校全学期 = 各月之和）：
+     *  综合模式不支持手工填写（仅月模式可填），口径 = Σ各月有效进货金额（各月手工值优先，否则该月自动值），无月度数据时退回 Σ逐商品进货成本 */
+    function getSemesterCostInfo(list) {
+        var batchCount = getBatchCount();
+        var byMonths = 0, hasMonthlyCost = false;
+        for (var m = 1; m <= batchCount; m++) {
+            var ci = getMonthCostInfo(list, m);
+            byMonths += ci.eff;
+            if (ci.hasManual || ci.auto > 0) hasMonthlyCost = true;
+        }
+        byMonths = Math.round(byMonths * 100) / 100;
+        var byItem = 0;
+        list.forEach(function (it) { byItem += getCostTotal(it); });
+        byItem = Math.round(byItem * 100) / 100;
+        var auto = hasMonthlyCost ? byMonths : byItem;
+        return { auto: auto, eff: auto, hasManual: false, manual: null, byMonths: byMonths, byItem: byItem };
+    }
+
+    /** 顶部汇总卡片（按传入列表口径；搜索时即为筛选结果口径，保证卡片、表格、合计一致） */
+    function renderStatRow(list, mView) {
+        var grandTotalQty = 0, grandSaleQty = 0, grandSaleAmount = 0, grandRemainingQty = 0;
+        var grandInventoryAmount = 0, grandPurchaseCost = 0, grandLostAmt = 0;
+        if (mView) {
+            // 按月视图：全部按当月口径统计
+            list.forEach(function (item) {
+                grandTotalQty += getMonthCarry(item, mView) + getMonthInQty(item, mView);
+                grandSaleQty += getMonthSale(item, mView);
+                grandSaleAmount += Math.round(getMonthSale(item, mView) * (item.salePrice || 0) * 100) / 100;
+                var _rQty = getMonthRemaining(item, mView);
+                grandRemainingQty += _rQty;
+                grandInventoryAmount += Math.round(_rQty * (item.salePrice || 0) * 100) / 100;
+                grandLostAmt += Math.round((getMonthExpired(item, mView) + getMonthDamaged(item, mView)) * (item.salePrice || 0) * 100) / 100;
+            });
+            grandPurchaseCost = getMonthCostInfo(list, mView).eff;
+        } else {
+            list.forEach(function (item) {
+                grandTotalQty += calcTotalQty(item);
+                grandSaleQty += calcSaleQtyDisplay(item);
+                grandSaleAmount += calcSaleAmountDisplay(item);
+                var _rQty = calcRemainingQtyFinal(item);
+                grandRemainingQty += _rQty;
+                grandInventoryAmount += Math.round(_rQty * (item.salePrice || 0) * 100) / 100;
+                // 过期/损坏损失按销售单价算（综合口径：有按月数据取各月之和）
+                grandLostAmt += Math.round((getEffectiveExpired(item) + getEffectiveDamaged(item)) * (item.salePrice || 0) * 100) / 100;
+            });
+        }
+        grandSaleAmount = Math.round(grandSaleAmount * 100) / 100;
+        grandInventoryAmount = Math.round(grandInventoryAmount * 100) / 100;
+
+        // 手动覆盖进货单总金额 → 影响盈利（综合视图；按月视图已在上面取当月覆盖值）
+        var grandProfit;
+        if (mView) {
+            grandProfit = Math.round((grandSaleAmount - grandPurchaseCost - grandLostAmt) * 100) / 100;
+        } else {
+            // 综合口径：进货单总金额 = Σ各月（各月手工值优先），综合模式不支持手工填写
+            var _semCost = getSemesterCostInfo(list);
+            grandProfit = Math.round((grandSaleAmount - _semCost.eff - grandLostAmt) * 100) / 100;
+        }
+        var profitCardCls = grandProfit >= 0 ? 'v-profit-p' : 'v-profit-n';
+
+        return '<div class="sl-stat-row">' +
+            '<div class="sl-stat"><span class="lbl">商品种类</span><span class="val" id="sl-stat-kinds">' + list.length + '</span></div>' +
+            '<div class="sl-stat"><span class="lbl">库存总数量</span><span class="val v-blue" id="sl-stat-totalQty">' + grandTotalQty + '</span></div>' +
+            '<div class="sl-stat"><span class="lbl">销售总数量</span><span class="val" id="sl-stat-saleQty">' + grandSaleQty + '</span></div>' +
+            '<div class="sl-stat"><span class="lbl">销售总金额</span><span class="val v-blue" id="sl-stat-saleAmount">' + fmtMoney(grandSaleAmount) + '</span></div>' +
+            '<div class="sl-stat"><span class="lbl">剩余库存</span><span class="val" id="sl-stat-remainingQty">' + grandRemainingQty + '</span></div>' +
+            '<div class="sl-stat"><span class="lbl">库存估值</span><span class="val" id="sl-stat-inventoryAmount">' + fmtMoney(grandInventoryAmount) + '</span></div>' +
+            '<div class="sl-stat"><span class="lbl">总盈利</span><span class="val ' + profitCardCls + '" id="sl-stat-profit">' + fmtMoney(grandProfit) + '</span></div>' +
+            '</div>';
+    }
+
+    /** 搜索/清除时局部刷新：只重绘汇总卡片与表格，搜索框不重建 → 输入焦点不丢失 */
+    function refreshTableOnly() {
+        var allList = getCurrentData() || [];
+        var list = filterList(allList, searchKeyword);
+        var mView = (currentMonth >= 1 && currentMonth <= getBatchCount()) ? currentMonth : 0;
+
+        $('.sl-summary-bar').html(renderStatRow(list, mView));
+        $('.sl-table').html(mView
+            ? renderMonthTable(list, mView)
+            : (renderTableHeader() + '<tbody>' + renderTableBody(list) + renderTableSummary(list) + '</tbody>'));
+
+        // 长数值自适应加宽输入框
+        $('.sl-purchase-input, .sl-remaining-input, .sl-mqty-input, .sl-profit-cost-input').each(function () {
+            fitInputMinWidth(this);
+        });
+        syncCheckAll();
+        syncStickyHeaderOffset();
+        if (window.updateSlSummaryOffset) window.updateSlSummaryOffset();
+    }
+
+    /** 渲染页面 */
+    function render() {
+        // 重绘前记住滚动位置：沿表格向上逐层记录滚动量（不假设哪一层才是滚动容器）
+        var _scrollSnap = [];
+        (function () {
+            var el = $('.sl-table').get(0), d = 0;
+            while (el) {
+                if (el.scrollTop || el.scrollLeft) _scrollSnap.push({ d: d, t: el.scrollTop || 0, l: el.scrollLeft || 0 });
+                el = el.parentElement; d++;
+            }
+        })();
+        var _winTop = (window.scrollY || document.documentElement.scrollTop || 0);
+        ensurePrevStockSynced();
+        syncCarryToPrevTerm();
+        var allList = getCurrentData() || [];
+        // 搜索：按商品名称/备注模糊匹配，汇总卡片与表格都按筛选结果统计
+        var list = filterList(allList, searchKeyword);
+
+        var $content = Layout.render('supermarket', {
+            title: '超市台账',
+            breadcrumb: '系统首页 / 超市台账'
+        });
+        $content.addClass('is-fill');   // 台账页：整页不滚，表格卡片内部滚动
+
+        // 顶部：汇总卡片
+        var mView = (currentMonth >= 1 && currentMonth <= getBatchCount()) ? currentMonth : 0;
+
+        // 月份切换标签：综合 + 各进货批次（9月、10月…）
+        var monthTabsHtml = '<div class="sl-month-tabs d-flex flex-wrap align-items-center gap-2">' +
+            '<span style="font-size:13px;color:var(--ds-text-3);font-weight:700;">按月查看：</span>' +
+            '<button class="btn btn-sm ' + (!mView ? 'btn-primary' : 'btn-outline-primary') + ' sl-month-tab" data-m="0">综合</button>';
+        var _tabBatchN = getBatchCount();
+        for (var _tm = 1; _tm <= _tabBatchN; _tm++) {
+            monthTabsHtml += '<button class="btn btn-sm ' + (mView === _tm ? 'btn-primary' : 'btn-outline-primary') + ' sl-month-tab" data-m="' + _tm + '">' + getBatchLabel(_tm) + '</button>';
+        }
+        monthTabsHtml += '</div>';
+
+        
+        var html = '' +
+  '<div class="page-header sl-head">' +
+    '<div class="page-head-text">' +
+      '<h1 class="page-title">超市台账管理</h1>' +
+      '<div class="sl-summary-bar">' + renderStatRow(list, mView) + '</div>' +
+    '</div>' +
+  '</div>' +
+  '<div class="panel is-fill">' +
+    '<div class="panel-toolbar">' +
+      monthTabsHtml +
+      '<div class="search-box">' +
+        '<input type="search" id="sl-search" class="form-control form-control-sm" autocomplete="off" data-auto-sized="1" placeholder="搜索商品名称" value="' + SJ.Utils.escape(searchKeyword) + '" title="按商品名称模糊匹配，Esc 可清空">' +
+      '</div>' +
+      '<div class="btn-group-action">' +
+        '<button class="btn btn-primary btn-sm" id="sl-btn-add-top">新增商品</button>' +
+        '<button class="btn btn-outline-secondary btn-sm" id="sl-btn-import" title="选择按本页模板填好的Excel，按商品名称匹配：已有的更新，没有的新增建档">导入Excel</button>' +
+        '<select class="form-select form-select-sm" id="sl-export-mode" title="方式：综合=单个工作表；分工作表=按进货批次（9月、10月…）每月一个 sheet。模板与导出结构一致">' +
+          '<option value="all">综合</option><option value="bymonth">分工作表</option>' +
+        '</select>' +
+        '<button class="btn btn-outline-success btn-sm" id="sl-btn-export">导出Excel</button>' +
+        '<div class="ds-more">' +
+          '<button type="button" class="btn btn-sm btn-outline-secondary ds-more-btn" aria-haspopup="true" aria-expanded="false"><i class="bi bi-three-dots" aria-hidden="true"></i><span>更多</span><span class="sl-bd-cnt" id="sl-bd-cnt"></span></button>' +
+          '<div class="ds-menu">' +
+            '<button class="btn btn-outline-secondary btn-sm" id="sl-btn-template" title="下载导入模板：表头与系统表格/导出一致，Excel里填好后再点「导入Excel」">下载导入模板</button>' +
+            '<div class="ds-menu-sep"></div>' +
+            '<div class="ds-menu-label">批量操作</div>' +
+            '<button type="button" class="btn btn-sm btn-outline-danger" id="sl-btn-batch-del" title="先勾选表格左侧的复选框，再点这里删除这些记录">删除选中</button>' +
+            '<div class="ds-menu-sep is-tail"></div>' +
+            '<button type="button" class="btn btn-sm btn-outline-danger is-tail" id="sl-btn-clear" title="清空本学期全部商品记录，清空后不可恢复">清除本学期全部记录</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="table-card">' +
+      '<table class="data-table sl-table">' +
+      (mView ? renderMonthTable(list, mView) : (renderTableHeader() + '<tbody>' + renderTableBody(list) + renderTableSummary(list) + '</tbody>')) +
+      '</table>' +
+    '</div>' +
+  '</div>';
+
+        $content.html(html);
+
+        // 还原滚动位置：容器被重建后 scrollTop 全归 0，画面就会"跳回顶部"
+        // 不写死某个容器（.table-card 在这套样式里是 overflow:hidden），而是沿表格向上把每一层的滚动量按层数还回去
+        (function restoreScroll() {
+            var tbl = $content.find('.sl-table').get(0);
+            if (tbl) {
+                _scrollSnap.forEach(function (s) {
+                    var el = tbl, d = 0;
+                    while (el && d < s.d) { el = el.parentElement; d++; }
+                    if (!el) return;
+                    if (s.t) el.scrollTop = s.t;
+                    if (s.l) el.scrollLeft = s.l;
+                });
+            }
+            if (_winTop) { try { window.scrollTo(0, _winTop); } catch (e) {} }
+            // 兜底：正在录入的那一行滚回视野（哪一层在滚都能覆盖到）
+            if (lastEditId) {
+                var $row = $content.find('.sl-table tr[data-id="' + lastEditId + '"]');
+                if ($row.length && $row[0].scrollIntoView) $row[0].scrollIntoView({ block: 'nearest' });
+            }
+            // 布局（列宽/字体测量）完成后可能又被重置一次，下一帧再补
+            requestAnimationFrame(function () {
+                var t2 = $content.find('.sl-table').get(0);
+                if (t2) {
+                    _scrollSnap.forEach(function (s) {
+                        var el = t2, d = 0;
+                        while (el && d < s.d) { el = el.parentElement; d++; }
+                        if (!el) return;
+                        if (s.t && Math.abs(el.scrollTop - s.t) > 2) el.scrollTop = s.t;
+                        if (s.l && Math.abs(el.scrollLeft - s.l) > 2) el.scrollLeft = s.l;
+                    });
+                }
+                if (_winTop && Math.abs((window.scrollY || 0) - _winTop) > 2) { try { window.scrollTo(0, _winTop); } catch (e) {} }
+            });
+        })();
+
+        // 搜索框宽度：固定 280px（CSS 里已写死，#sl-search 带 data-auto-sized 不再被全局自适应改写）
+        (function fitSearchWidth() {
+            var el = $content.find('#sl-search').get(0);
+            if (!el) return;
+            el.style.flex = '0 0 280px';
+            el.style.width = '280px';
+            el.style.maxWidth = '280px';
+            el.setAttribute('data-auto-sized', '1');   /* 阻止 layout.js 的 autoSizeSearchBoxes 30ms 后再改一次 */
+        })();
+
+        // 实测盈利行高度写入 CSS 变量，让合计行精确吸在盈利行上方（换行/缩放下也不留缝）
+        window.updateSlSummaryOffset = function () {
+            var card = $content.find('.table-card')[0];
+            var pr = $content.find('.sl-profit-row td')[0];
+            if (card && pr) card.style.setProperty('--sl-profit-h', pr.offsetHeight + 'px');
+        };
+        requestAnimationFrame(window.updateSlSummaryOffset);
+
+        // 空数据时把「暂无数据」那一行撑满到卡片底部，合计行/增加行贴底，中间不留大片空白。
+        // 另外：独立版外壳在大屏(≥1600px)下把行高压到 39px，17 行占位行恰好填不满卡片 → 表格无滚动 →
+        // sticky 的合计行/增加行不吸底、下方留白。这里把空白占位行均匀撑高，让内容至少等于卡片高度，
+        // 保证 sticky 始终有滚动空间，合计行/增加行贴底（与主系统表现一致）。
+        (function fitEmptyState() {
+            function apply() {
+                var $c = $content.find('.table-card').first();
+                if (!$c.length || !$c[0].clientHeight) return;
+                var cardH = $c[0].clientHeight;
+                var $t = $c.find('.sl-empty-row > td').first();
+
+                // 情况一：搜索无结果的「暂无数据」单行 → 直接撑满
+                if ($t.length) {
+                    var used = 0;
+                    $c.find('.sl-table tr').each(function () {
+                        if ($(this).hasClass('sl-empty-row')) return;
+                        used += this.getBoundingClientRect().height;
+                    });
+                    var left = Math.max(160, Math.round(cardH - used));
+                    $t.css('height', left + 'px');
+                    return;
+                }
+
+                // 情况二：17 行空白占位行 → 先清掉旧的撑高，再按卡片高度反推每行目标高度
+                var $ph = $c.find('.sl-table tbody tr').filter(function () {
+                    var $name = $(this).find('input[data-f="name"]').first();
+                    return $name.length && !$.trim($name.val());   // 名称为空的占位行
+                });
+                $ph.each(function () { $(this).find('td').css('height', ''); });
+                if (!$ph.length) return;
+                // 先还原占位行，测出表头/合计/增加行等非占位行的真实高度
+                var nonPh = 0;
+                $c.find('.sl-table tr').each(function () {
+                    if (this.querySelector('input[data-f="name"]') && !$.trim($(this).find('input[data-f="name"]').first().val())) return;
+                    nonPh += this.getBoundingClientRect().height;
+                });
+                var available = cardH - nonPh - 2;                  // -2：给合计/增加行留出正间隙
+                if (available <= 0) return;                         // 内容已超过卡片，本身可滚动，无需处理
+                // 用「卡片高度 ÷ 占位行数」反推每行 td 高度，确保总和略大于卡片 → 产生滚动 → sticky 生效贴底
+                // min-height 对 <tr> 无效，必须设到 <td> 上；+2px 保证一定溢出
+                var targetH = Math.ceil(available / $ph.length) + 2;
+                $ph.each(function () { $(this).find('td').css('height', targetH + 'px'); });
+            }
+            apply();
+            requestAnimationFrame(apply);
+            setTimeout(apply, 60);
+            window.fitSlEmptyState = apply;      // 窗口缩放时重算
+        })();
+
+        // 长数值自适应加宽输入框，避免表格内数字被裁剪
+        $content.find('.sl-purchase-input, .sl-remaining-input, .sl-mqty-input, .sl-profit-cost-input').each(function () {
+            fitInputMinWidth(this);
+        });
+
+        bindEvents(list);
+        syncCheckAll();
+        syncStickyHeaderOffset();
+        SJ.Utils.emptyActionGuard(!allList.length, ['#sl-btn-export'], ['#sl-btn-clear']);
+    }
+
+    /** 双行吸顶表头：整个 thead 作为一个整体 sticky（CSS 里做），
+     *  这里只保留高度测量用于其它依赖；不再给第二行设 top 偏置，否则月份行会被上移导致表格线错位。 */
+    function syncStickyHeaderOffset() {
+        var measure = function () {
+            var table = document.querySelector('.sl-table');
+            var row1Th = table && table.querySelector('thead tr:first-child th[colspan]');
+            if (!table || !row1Th) return;
+            table.style.setProperty('--sl-hdr-h1', (Math.ceil(row1Th.getBoundingClientRect().height) + 1) + 'px');
+        };
+        measure();
+        requestAnimationFrame(measure);
+        $(window).off('resize.slHdr').on('resize.slHdr', measure);
+    }
+
+    // ========== 列表勾选（参考宿舍管理页面） ==========
+    function syncCheckAll() {
+        var $rows = $('.sl-row-check');
+        var n = $rows.length, c = $rows.filter(':checked').length;
+        $('#sl-check-all').prop('checked', n > 0 && c === n).prop('indeterminate', c > 0 && c < n);
+        $('#sl-bd-cnt').text(c > 0 ? String(c) : '');
+    }
+
+    function renderTableHeader() {
+        var batchCount = getBatchCount();
+        // 列宽用百分比（按 1300px 设计值换算，合计 99.6%），窗口变宽时整体等比放大，不会把数字列挤成省略号
+        var cols = '<colgroup>' +
+            '<col style="width:2.6%">' +      // 勾选
+            '<col style="width:2.6%">' +      // 序号
+            '<col style="width:7.2%">' +      // 商品编号
+            '<col style="width:11.0%">' +     // 商品名称
+            '<col style="width:5.4%">';       // 上学期库存
+        for (var i = 1; i <= batchCount; i++) cols += '<col style="width:3.6%">';
+        cols += '<col style="width:3.2%">' +  // 总量
+            '<col style="width:3.2%">' +      // 销量
+            '<col style="width:3.2%">' +      // 余量
+            '<col style="width:3.5%">' +      // 均价
+            '<col style="width:3.7%">' +      // 销额
+            '<col style="width:3.7%">' +      // 余额
+            '<col style="width:3.3%">' +      // 过期数量
+            '<col style="width:3.9%">' +      // 过期金额
+            '<col style="width:3.3%">' +      // 损坏数量
+            '<col style="width:3.9%">' +      // 损坏金额
+            '<col style="width:4.4%">' +      // 备注
+            '<col style="width:10.0%">' +     // 操作（编辑 + 删除两个按钮要完整显示）
+            '</colgroup>';
+
+        // 第一行：跨列标题
+        var row1 = '' +
+            '<tr>' +
+            '  <th rowspan="2" class="col-chk"><input type="checkbox" id="sl-check-all" title="全选/取消全选当前列表"></th>' +
+            '  <th rowspan="2">序号</th>' +
+            '  <th rowspan="2">商品编号</th>' +
+            '  <th rowspan="2">商品名称</th>' +
+            '  <th rowspan="2">上学期库存</th>' +
+            '  <th colspan="' + batchCount + '" style="background:var(--ds-bg-elev-2);">进货数量</th>' +
+            '  <th rowspan="2" title="总数量 = 上学期库存 + 各月进货">总量</th>' +
+            '  <th rowspan="2" title="销售数量">销量</th>' +
+            '  <th rowspan="2" title="剩余数量">余量</th>' +
+            '  <th rowspan="2" title="销售单价（每件卖多少钱），销额与余额按它计算">单价</th>' +
+            '  <th rowspan="2" title="销售金额">销额</th>' +
+            '  <th rowspan="2" title="余下金额 = 剩余数量 × 销售单价">余额</th>' +
+            '  <th rowspan="2" title="过期数量（整学期合计）">过期</th>' +
+            '  <th rowspan="2" title="过期金额 = 过期数量 × 销售单价">过期金额</th>' +
+            '  <th rowspan="2" title="损坏数量（整学期合计）">损坏</th>' +
+            '  <th rowspan="2" title="损坏金额 = 损坏数量 × 销售单价">损坏金额</th>' +
+            '  <th rowspan="2">备注</th>' +
+            '  <th rowspan="2">操作</th>' +
+            '</tr>';
+
+        // 第二行：进货批次（9月、10月…，或动态扩展）
+        var row2 = '<tr>';
+        for (var j = 1; j <= batchCount; j++) {
+            row2 += '<th>' + getBatchLabel(j) + '</th>';
+        }
+        row2 += '</tr>';
+
+        return cols + '<thead>' + row1 + row2 + '</thead>';
+    }
+
+    /** 渲染表格体 */
+    function renderTableBody(list) {
+        // 无搜索关键词时补足 17 行空行（只展示，首次输入才落库）
+        var canPad = !String(searchKeyword || '').trim();
+        var MIN_ROWS = 17;
+        if (!list || list.length === 0) {
+            if (!canPad) {
+                var emptyColspan = 17 + getBatchCount();  // 勾选 + 序号/编号/名称/上学期库存 + batchCount(进货) + 12(其余字段)
+                var emptyMsg = '未找到与「' + SJ.Utils.escape(searchKeyword) + '」匹配的商品<span class="sl-empty-sub">换个关键字，或按 Esc 清空搜索</span>';
+                return '<tr class="sl-empty-row"><td colspan="' + emptyColspan + '">' + emptyMsg + '</td></tr>';
+            }
+            var padHtml = '';
+            for (var p = 0; p < MIN_ROWS; p++) padHtml += renderRow(placeholderRec(), p);
+            return padHtml;
+        }
+        var html = '';
+        // 排序：有剩余库存的商品在前，剩余为 0 的自动垫底（同组内保持原顺序）
+        var sorted = list.slice().sort(function (a, b) {
+            return (calcRemainingQtyFinal(a) > 0 ? 0 : 1) - (calcRemainingQtyFinal(b) > 0 ? 0 : 1);
+        });
+        sorted = keepEditedRowInPlace(sorted, list);
+        // 「增加行」刚建的空行单独拿出来，放到补位空行之后 → 直接贴在合计行上方，点了就能填
+        var pendingList = sorted.filter(function (it) { return pendingRowIds[it.id]; });
+        var normalList = sorted.filter(function (it) { return !pendingRowIds[it.id]; });
+        var _c = 0;
+        normalList.forEach(function (item) { html += renderRow(item, _c++); });
+        if (canPad) {
+            var _fill = Math.max(0, MIN_ROWS - (normalList.length + pendingList.length));
+            for (var k = 0; k < _fill; k++) { html += renderRow(placeholderRec(), _c++); }
+        }
+        pendingList.forEach(function (item) { html += renderRow(item, _c++); });
+        return html;
+    }
+
+    /**
+     * 上学期库存单元格：
+     *  - 上学期有该商品台账、已由系统自动同步期末结存 → 锁定只读（防止与上学期数据打架）
+     *  - 上学期没有数据（或该商品上学期未建档）→ 允许手工录入结存数量
+     */
+    function prevStockCell(item) {
+        var v = item.prevStock || 0;
+        if (item.prevStockSynced) {
+            return '<span class="sl-prev-locked" title="已按「' +
+                SJ.Utils.escape(item.prevStockFrom || '上学期') + '」期末结存自动同步，本学期不可直接修改；如需调整请先在上学期台账里改">' +
+                v + '</span>';
+        }
+        var cls = 'sl-prev-input' + (v > 0 ? ' has-value' : '');
+        return '<input type="number" min="0" step="1" class="' + cls + '" data-id="' + item.id + '" value="' + (v || '') + '"' +
+            ' placeholder="0" title="上学期暂无该商品台账数据，可手工录入上学期结存数量；上学期已有数据的商品由系统自动同步并锁定">';
+    }
+
+    /**
+     * 排序后把“刚录入的那一行”放回它原来的位置：
+     * 否则按住回车/点空白保存后，这一行会被“有剩余在前”的规则挪到表格顶部，看着像数据跳了。
+     */
+    function keepEditedRowInPlace(sorted, sourceList) {
+        if (!lastEditId) return sorted;
+        var fromIdx = -1, toIdx = -1;
+        for (var i = 0; i < sorted.length; i++) { if (sorted[i].id === lastEditId) { fromIdx = i; break; } }
+        if (fromIdx < 0) return sorted;
+        for (var j = 0; j < sourceList.length; j++) { if (sourceList[j].id === lastEditId) { toIdx = j; break; } }
+        if (toIdx < 0 || toIdx === fromIdx) return sorted;
+        var moved = sorted.splice(fromIdx, 1)[0];
+        sorted.splice(Math.min(toIdx, sorted.length), 0, moved);
+        return sorted;
+    }
+
+    function renderRow(item, idx) {
+        var totalQty = calcTotalQty(item);
+        var avgCost = calcAvgCostPrice(item);
+        var totalCost = calcTotalCost(item);
+        var remainingQty = calcRemainingQtyFinal(item);
+        var remainingQtyAuto = calcRemainingQtyAuto(item);
+        var hasCountedRem = typeof item.countedRemaining === 'number';
+        var remInputCls = hasCountedRem ? 'sl-remaining-input has-value' : 'sl-remaining-input';
+        var remInputVal = hasCountedRem ? item.countedRemaining : '';
+        var monthFlow = hasMonthlyFlow(item);
+        var saleQty = calcSaleQtyDisplay(item);
+        var salePrice = item.salePrice || 0;
+        var saleAmount = calcSaleAmountDisplay(item);
+        var remainingAmount = Math.round(remainingQty * salePrice * 100) / 100;
+
+        // 动态批次的进货单元格（内联输入数量）
+        var purchaseCells = '';
+        var purchase = item.purchase || {};
+        var batchCount = getBatchCount();
+        for (var m = 1; m <= batchCount; m++) {
+            var mData = purchase[m] || {};
+            var qty = mData.qty || 0;
+            var inputCls = qty > 0 ? 'sl-purchase-input has-value' : 'sl-purchase-input';
+            purchaseCells += '<td class="sl-purchase-cell">' +
+                '<input type="number" min="0" step="1" class="' + inputCls + '" ' +
+                'data-id="' + item.id + '" data-month="' + m + '" value="' + (qty || '') + '" placeholder="0">' +
+                '</td>';
+        }
+
+        // 过期/损坏：与导出、模板一致，单独成 4 列（数量 + 金额）；已按月在月份视图登记的商品只读展示
+        var expiredQty = getEffectiveExpired(item);
+        var damagedQty = getEffectiveDamaged(item);
+        var fromMonthly = !!(item.months && (function () { for (var k in item.months) { if (item.months[k].expired !== undefined || item.months[k].damaged !== undefined) return true; } return false; })());
+        var _sp = item.salePrice || 0;
+        var expiredAmt = Math.round(expiredQty * _sp * 100) / 100;
+        var damagedAmt = Math.round(damagedQty * _sp * 100) / 100;
+        var lossTip = '该商品已在月份视图按月登记过期/损坏，综合页为各月合计（' + expiredQty + ' / ' + damagedQty + ' 件）；要改数字请到对应月份';
+        var expQtyCell = fromMonthly
+            ? '<td class="col-num"><span class="sl-loss-locked" title="' + lossTip + '">' + expiredQty + '</span></td>'
+            : '<td class="col-num"><input type="number" min="0" step="1" class="sl-loss-input' + (expiredQty > 0 ? ' has-value' : '') + '" data-id="' + item.id + '" data-field="expiredQty" value="' + (expiredQty || '') + '" placeholder="0" title="过期数量（整学期）"></td>';
+        var damQtyCell = fromMonthly
+            ? '<td class="col-num"><span class="sl-loss-locked" title="' + lossTip + '">' + damagedQty + '</span></td>'
+            : '<td class="col-num"><input type="number" min="0" step="1" class="sl-loss-input' + (damagedQty > 0 ? ' has-value' : '') + '" data-id="' + item.id + '" data-field="damagedQty" value="' + (damagedQty || '') + '" placeholder="0" title="损坏数量（整学期）"></td>';
+        var remarkCell = '<td class="col-remark">' + cellInput(item, 'remark', 'placeholder="备注" title="备注：只写说明，不再记过期/损坏数量"') + '</td>';
+
+        return '<tr data-id="' + item.id + '">' +
+            '<td class="col-chk"><input type="checkbox" class="sl-row-check" data-id="' + item.id + '" title="选择该商品"></td>' +
+            '<td class="col-num">' + (idx + 1) + '</td>' +
+            '<td class="col-code">' + cellInput(item, 'code', 'placeholder="自动生成" title="商品编号：CS-0001（CS = 超市），留空保存时自动生成"') + '</td>' +
+            '<td class="col-name">' + cellInput(item, 'name', 'placeholder="商品名称"') + '</td>' +
+            '<td class="col-num">' + prevStockCell(item) + '</td>' +
+            purchaseCells +
+            '<td class="col-num sl-cell-totalQty">' + totalQty + '</td>' +
+            '<td class="col-num sl-cell-saleQty">' + saleQty + '</td>' +
+            (monthFlow
+                ? '<td class="col-num sl-cell-remainingQty" style="font-weight:700;color:var(--ds-accent);" title="该商品已按月登记进销存，剩余数量=末月结转（与分月视图一致）；如需调整请到对应月份视图或分月模板修改">' + remainingQty + '</td>'
+                : '<td class="col-num sl-cell-remainingQty">' +
+                  '<input type="number" min="0" step="1" class="' + remInputCls + '" data-id="' + item.id + '" value="' + remInputVal + '" placeholder="' + remainingQtyAuto + '" title="输入实际盘点数量；留空则按公式自动计算">' +
+                  '</td>') +
+            '<td class="col-num">' + cellInput(item, 'salePrice', 'type="number" step="0.01" min="0" placeholder="单价"') + '</td>' +
+            '<td class="col-num sl-cell-saleAmount">' + fmtMoney(saleAmount) + '</td>' +
+            '<td class="col-num sl-cell-remainingAmount">' + fmtMoney(remainingAmount) + '</td>' +
+            expQtyCell +
+            '<td class="col-num sl-cell-expiredAmt">' + fmtMoney(expiredAmt) + '</td>' +
+            damQtyCell +
+            '<td class="col-num sl-cell-damagedAmt">' + fmtMoney(damagedAmt) + '</td>' +
+            remarkCell +
+            '<td class="sl-act-btns">' +
+            '  <button class="btn btn-outline-primary btn-edit" data-id="' + item.id + '">编辑</button> ' +
+            '  <button class="btn btn-outline-danger btn-del" data-id="' + item.id + '">删除</button>' +
+            '</td>' +
+            '</tr>';
+    }
+
+    /** 按月视图的空行（仅展示，首次输入自动建档） */
+    function monthPadRowHtml(item, idx, m) {
+        return '<tr data-id="' + item.id + '">' +
+            '<td class="col-num">' + (idx + 1) + '</td>' +
+            '<td class="col-code" style="color:var(--ds-text-3);font-variant-numeric:tabular-nums;">' + SJ.Utils.escape(item.code || '') + '</td>' +
+            '<td class="col-name">' + cellInput(item, 'name', 'placeholder="商品名称"') + '</td>' +
+            '<td class="sl-purchase-cell" style="font-weight:700;color:var(--ds-accent);">0</td>' +
+            '<td class="sl-purchase-cell"><input type="number" min="0" step="1" class="sl-purchase-input" data-id="' + item.id + '" data-month="' + m + '" value="" placeholder="0"></td>' +
+            '<td class="col-num">0</td>' +
+            '<td class="col-num">0</td>' +
+            '<td class="sl-purchase-cell"><input type="number" min="0" step="1" class="sl-mqty-input sl-mrem-input is-auto" data-id="' + item.id + '" data-field="counted" value="" placeholder="（0）" title="填实际盘点余量，销量自动倒推；括号内是账面推算值，不算已填写"></td>' +
+            '<td class="col-num">' + cellInput(item, 'salePrice', 'type="number" step="0.01" min="0" placeholder="单价"') + '</td>' +
+            '<td class="col-num">0</td>' +
+            '<td class="col-num">0</td>' +
+            '<td class="sl-purchase-cell"><input type="number" min="0" step="1" class="sl-mqty-input" data-id="' + item.id + '" data-field="expired" value="" placeholder="0"></td>' +
+            '<td class="sl-purchase-cell"><input type="number" min="0" step="1" class="sl-mqty-input" data-id="' + item.id + '" data-field="damaged" value="" placeholder="0"></td>' +
+            '<td style="font-size:12px;color:var(--ds-text-3);"></td>' +
+            '<td class="sl-act-btns"></td>' +
+            '</tr>';
+    }
+
+    /** 按月视图表格：上月库存结转 + 当月进货/销售/损耗（可编辑）+ 当月盈利 */
+    function renderMonthTable(list, m) {
+        var label = getBatchLabel(m);
+        var head = '<thead><tr>' +
+            '<th style="width:44px;">序号</th>' +
+            '<th style="width:88px;">商品编号</th>' +
+            '<th style="width:150px;">商品名称</th>' +
+            '<th style="width:84px;">' + getPrevStockLabel(m) + '</th>' +
+            '<th style="width:72px;">' + label + '进货</th>' +
+            '<th style="width:46px;">总量</th>' +
+            '<th style="width:48px;" title="自动计算：上月库存+当月进货−余量−过期−损坏">销量</th>' +
+            '<th style="width:48px;">余量</th>' +
+            '<th style="width:52px;">单价</th>' +
+            '<th style="width:55px;">销额</th>' +
+            '<th style="width:55px;">余额</th>' +
+            '<th style="width:46px;">过期</th>' +
+            '<th style="width:46px;">损坏</th>' +
+            '<th style="width:68px;">备注</th>' +
+            '<th style="width:132px;">操作</th>' +
+            '</tr></thead>';
+
+        var body = '';
+        var sCarry = 0, sIn = 0, sTot = 0, sSale = 0, sRem = 0, sSaleAmt = 0, sRemAmt = 0, sExp = 0, sDam = 0, sLost = 0, sGoods = 0;
+        // 只显示该月真正有数据（结转/进货/销售/剩余/过期/损坏）的商品，空商品不占行
+        var activeM = list.filter(function (item) {
+            if (pendingRowIds[item.id]) return true;
+            // 综合视图里有数、但完全没按月登记的老记录（统一在综合里记的）也要看得到
+            var hasMonthEntries = Object.keys(item.months || {}).some(function (k) {
+                var e = (item.months || {})[k] || {};
+                return (e.sale || 0) > 0 || (e.expired || 0) > 0 || (e.damaged || 0) > 0 ||
+                    typeof e.counted === 'number' || typeof e.carry === 'number';
+            });
+            if (!hasMonthEntries && ((item.saleQty || 0) > 0 || (item.expiredQty || 0) > 0 || (item.damagedQty || 0) > 0)) return true;
+            var st = computeMonthState(item, m);
+            return st.carry > 0 || st.inQty > 0 || st.sale > 0 || st.remaining > 0 ||
+                st.expired > 0 || st.damaged > 0 || st.counted !== null;
+        });
+        if (!activeM.length) {
+            // 没有搜索词时不显示"暂无数据"占位，直接由下方补 17 行空行（可直接录入）
+            if (String(searchKeyword || '').trim()) {
+                body = '<tr class="sl-empty-row"><td colspan="15">' +
+                    '未找到与「' + SJ.Utils.escape(searchKeyword) + '」匹配的商品' +
+                    '<span class="sl-empty-sub">换个关键字，或按 Esc 清空搜索</span>' +
+                    '</td></tr>';
+            }
+        }
+        // 排序：当月有剩余的商品在前，剩余为 0 的自动垫底
+        var sortedM = activeM.sort(function (a, b) {
+            return (getMonthRemaining(a, m) > 0 ? 0 : 1) - (getMonthRemaining(b, m) > 0 ? 0 : 1);
+        });
+        sortedM = keepEditedRowInPlace(sortedM, activeM);
+        sortedM.forEach(function (item, idx) {
+            var st = computeMonthState(item, m);
+            var carry = st.carry;
+            var inQty = st.inQty;
+            var tot = carry + inQty;
+            var sale = st.sale;
+            var rem = st.remaining;
+            var counted = st.counted;
+            var me = getMonthEntry(item, m);
+            var price = item.salePrice || 0;
+            var saleAmt = Math.round(sale * price * 100) / 100;
+            var remAmt = Math.round(rem * price * 100) / 100;
+            var goodsAmt = Math.round(tot * calcAvgCostPrice(item) * 100) / 100; // 货物总金额 = 当月总数量 × 成本价（无进货价按售价）
+            var exp = st.expired, dam = st.damaged;
+            // 上月库存：上月（或上学期）自动结转的只读数值，本月不可直接改；如需调整请到上个月视图改上月数据（第一个月则到综合页改「上学期库存」）
+            var carryCell = '<td class="sl-purchase-cell" style="font-weight:700;color:var(--ds-accent);" title="上月结转库存，本月不可直接修改；如需调整请到上个月视图修改（第一个月请到综合页改「上学期库存」）">' + carry + '</td>';
+            // 销售数量：不让手填，一律由"总量 − 余量 − 过期 − 损坏"自动算（填了余量就以盘点为准倒推）
+            var saleCell = '<td class="col-num" style="font-weight:700;color:var(--ds-accent);" title="自动计算：上月库存+当月进货−余量−过期−损坏。只需在右侧填「余量」">' + sale + '</td>';
+            // 剩余数量：唯一需要手填的项，填完自动倒推当月销量
+            var autoRem = carry + inQty - sale - exp - dam; if (autoRem < 0) autoRem = 0;
+            var remCell = '<td class="sl-purchase-cell"><input type="number" min="0" step="1" class="sl-mqty-input sl-mrem-input' + (counted !== null ? ' has-value' : ' is-auto') + '" data-id="' + item.id + '" data-field="counted" value="' + (counted !== null ? counted : '') + '" placeholder="（' + autoRem + '）" title="本项目前是账面推算值，括号内的数字不算已填写；填实际盘点余量后，销量自动倒推"></td>';
+            body += '<tr data-id="' + item.id + '">' +
+                '<td class="col-num">' + (idx + 1) + '</td>' +
+                '<td class="col-code" style="font-variant-numeric:tabular-nums;">' + SJ.Utils.escape(item.code || '') + '</td>' +
+                '<td class="col-name">' + cellInput(item, 'name', 'placeholder="商品名称"') + '</td>' +
+                carryCell +
+                '<td class="sl-purchase-cell"><input type="number" min="0" step="1" class="sl-purchase-input' + (inQty > 0 ? ' has-value' : '') + '" data-id="' + item.id + '" data-month="' + m + '" value="' + (inQty || '') + '" placeholder="0"></td>' +
+                '<td class="col-num">' + tot + '</td>' +
+                saleCell +
+                remCell +
+                '<td class="col-num">' + cellInput(item, 'salePrice', 'type="number" step="0.01" min="0" placeholder="单价"') + '</td>' +
+                '<td class="col-num">' + fmtMoney(saleAmt) + '</td>' +
+                '<td class="col-num">' + fmtMoney(remAmt) + '</td>' +
+                '<td class="sl-purchase-cell"><input type="number" min="0" step="1" class="sl-mqty-input' + (exp > 0 ? ' has-value' : '') + '" data-id="' + item.id + '" data-field="expired" value="' + (exp || '') + '" placeholder="0" title="' + label + '过期数量"></td>' +
+                '<td class="sl-purchase-cell"><input type="number" min="0" step="1" class="sl-mqty-input' + (dam > 0 ? ' has-value' : '') + '" data-id="' + item.id + '" data-field="damaged" value="' + (dam || '') + '" placeholder="0" title="' + label + '损坏数量"></td>' +
+                '<td style="font-size:12px;color:var(--ds-text-3);">' + SJ.Utils.escape(item.remark || '') + '</td>' +
+                '<td class="sl-act-btns"><button class="btn btn-outline-primary btn-edit" data-id="' + item.id + '">编辑</button> <button class="btn btn-outline-danger btn-del" data-id="' + item.id + '">删除</button></td>' +
+                '</tr>';
+            sCarry += carry; sIn += inQty; sTot += tot; sSale += sale; sRem += rem;
+            sSaleAmt += saleAmt; sRemAmt += remAmt; sExp += exp; sDam += dam;
+            sGoods += goodsAmt;
+            sLost += Math.round((exp + dam) * price * 100) / 100;
+        });
+        sSaleAmt = Math.round(sSaleAmt * 100) / 100;
+        sRemAmt = Math.round(sRemAmt * 100) / 100;
+        sGoods = Math.round(sGoods * 100) / 100;
+        sLost = Math.round(sLost * 100) / 100;
+
+        // 与综合视图一致：不足 17 行时补空行（可直接在下拉里录入，首次输入自动建档）
+        if (!String(searchKeyword || '').trim()) {
+            var MIN_ROWS_M = 17;
+            var realCnt = sortedM.length;
+            var padNeed = Math.max(0, MIN_ROWS_M - realCnt);
+            for (var _pm = 0; _pm < padNeed; _pm++) {
+                body += monthPadRowHtml(placeholderRec(), realCnt + _pm, m);
+            }
+        }
+
+        var foot = '';
+        {
+            var costInfo = getMonthCostInfo(list, m);
+            var profit = Math.round((sSaleAmt - costInfo.eff - sLost) * 100) / 100;
+            var profitStyle = profit >= 0 ? 'color:var(--ds-ok);' : 'color:var(--ds-danger);';
+            foot = '<tr class="sl-summary-row">' +
+                '<td colspan="3">合计</td>' +
+                '<td>' + sCarry + '</td>' +
+                '<td>' + sIn + '</td>' +
+                '<td>' + sTot + '</td>' +
+                '<td>' + sSale + '</td>' +
+                '<td style="font-weight:700;">' + sRem + '</td>' +
+                '<td>—</td>' +
+                '<td>' + fmtMoney(sSaleAmt) + '</td>' +
+                '<td>' + fmtMoney(sRemAmt) + '</td>' +
+                '<td colspan="4" title="过期/损坏合计 ' + (sExp + sDam) + ' 件，损失 ' + fmtMoney(sLost) + '" style="font-weight:normal;color:var(--ds-text-3);font-size:12px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">过期/损坏 ' + (sExp + sDam) + ' 件 · 损失 ' + fmtMoney(sLost) + '</td>' +
+                '</tr>' +
+                '<tr class="sl-profit-row" style="background:var(--ds-warn);border-top:2px solid var(--ds-warn);">' +
+                '<td colspan="15" style="padding:8px 16px;">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;">' +
+                '<span style="display:inline-flex;align-items:center;gap:10px;font-weight:400;">' +
+                '<button type="button" class="btn btn-outline-primary btn-sm sl-addrow-inline" id="sl-btn-addrow" title="在表格末尾新增一行空白商品">增加行</button>' +
+                '<span style="font-size:var(--ds-fs-xs);color:var(--ds-text-3);font-weight:400;">表格内可直接输入，首次输入自动保存</span>' +
+                '</span>' +
+                '<span style="display:inline-flex;justify-content:flex-end;gap:10px;align-items:center;font-weight:700;font-size:14px;flex-wrap:wrap;">' +
+                '<span style="color:var(--ds-text-3);font-weight:400;font-size:13px;">' + label + '</span>' +
+                '<span>销售金额总合计：<b style="color:var(--ds-accent);">' + fmtMoney(sSaleAmt) + '</b> 元</span>' +
+                '<span style="color:var(--ds-text-3);">−</span>' +
+                '<span>进货单总金额合计：<input type="number" min="0" step="0.01" class="sl-profit-cost-input' + (costInfo.hasManual ? ' has-value' : '') + '" data-month="' + m + '" style="width:var(--ds-col-w-110);border:1px solid var(--ds-line);border-radius:3px;padding:3px 5px;text-align:right;font-weight:700;" value="' + (costInfo.hasManual ? fmtMoney(costInfo.manual) : '') + '" placeholder="自动:' + fmtMoney(costInfo.auto) + '"> 元</span>' +
+                '<span style="color:var(--ds-text-3);">−</span>' +
+                '<span>过期/损坏总金额合计：<b style="color:var(--ds-danger);">' + fmtMoney(sLost) + '</b> 元</span>' +
+                '<span style="color:var(--ds-text-3);">=</span>' +
+                '<span>盈利金额总合计：<b style="' + profitStyle + 'font-size:16px;">' + fmtMoney(profit) + '</b> 元</span>' +
+                '</span>' +
+                '</div></td></tr>';
+        }
+        return head + '<tbody>' + body + foot + '</tbody>';
+    }
+
+    /** 底部汇总行 + 盈利分析行 */
+    function renderTableSummary(list) {
+        list = list || [];
+        var sumPrev = 0, sumTotalQty = 0, sumCost = 0, sumSaleQty = 0, sumSaleAmount = 0, sumRemainingQty = 0, sumRemainAmt = 0;
+        var sumExpQty = 0, sumExpAmt = 0, sumDamQty = 0, sumDamAmt = 0, sumExpiredQty = 0, sumLostAmt = 0;
+        list.forEach(function (item) {
+            sumPrev += (item.prevStock || 0);
+            sumTotalQty += calcTotalQty(item);
+            sumCost += calcTotalCost(item);
+            sumSaleQty += calcSaleQtyDisplay(item);
+            sumSaleAmount += calcSaleAmountDisplay(item);
+            sumRemainingQty += calcRemainingQtyFinal(item);
+            // 余下金额合计 = Σ 剩余数量 × 销售单价（即库存估值）
+            sumRemainAmt += Math.round(calcRemainingQtyFinal(item) * (item.salePrice || 0) * 100) / 100;
+            var _eQ = getEffectiveExpired(item), _dQ = getEffectiveDamaged(item), _spSum = item.salePrice || 0;
+            sumExpQty += _eQ; sumDamQty += _dQ;
+            sumExpAmt += Math.round(_eQ * _spSum * 100) / 100;
+            sumDamAmt += Math.round(_dQ * _spSum * 100) / 100;
+            sumExpiredQty += _eQ + _dQ;
+            sumLostAmt += Math.round((_eQ + _dQ) * _spSum * 100) / 100;
+        });
+        sumCost = Math.round(sumCost * 100) / 100;
+        sumSaleAmount = Math.round(sumSaleAmount * 100) / 100;
+
+        // 进货单总金额（学校口径）：综合模式不支持手工填写 = Σ各月有效进货金额（各月手工值优先）> Σ逐商品进货成本
+        var semesterCost = getSemesterCostInfo(list);
+        var _effectiveCost = semesterCost.eff;
+
+        // 盈利 = 销售金额 − 进货单总金额 − 过期/损坏损失（损失按销售单价算，与每行备注「损失」一致）
+        var sumProfit = Math.round((sumSaleAmount - _effectiveCost - sumLostAmt) * 100) / 100;
+        var profitStyle = sumProfit >= 0 ? 'color:var(--ds-ok);' : 'color:var(--ds-danger);';
+
+        // 动态批次进货量汇总（仅数量）
+        var monthSumCells = '';
+        var batchCount = getBatchCount();
+        for (var m = 1; m <= batchCount; m++) {
+            var mQty = 0;
+            list.forEach(function (item) {
+                var md = (item.purchase || {})[m] || {};
+                mQty += (md.qty || 0);
+            });
+            monthSumCells += '<td class="sl-sum-month" data-month="' + m + '">' + mQty + '</td>';
+        }
+
+        return '<tr class="sl-summary-row">' +
+            '<td></td>' +
+            '<td colspan="3">合计</td>' +
+            '<td>' + sumPrev + '</td>' +
+            monthSumCells +
+            '<td class="sl-sum-totalQty">' + sumTotalQty + '</td>' +
+            '<td class="sl-sum-saleQty">' + sumSaleQty + '</td>' +
+            '<td class="sl-sum-remainingQty">' + sumRemainingQty + '</td>' +
+            '<td>—</td>' +
+            '<td class="sl-sum-saleAmount">' + fmtMoney(sumSaleAmount) + '</td>' +
+            '<td class="sl-sum-remainAmt" style="font-weight:700;">' + fmtMoney(Math.round(sumRemainAmt * 100) / 100) + '</td>' +
+            '<td class="sl-sum-expiredQty" title="过期合计 ' + sumExpQty + ' 件，损失 ' + fmtMoney(sumExpAmt) + '">' + sumExpQty + '</td>' +
+            '<td class="sl-sum-expiredAmt">' + fmtMoney(sumExpAmt) + '</td>' +
+            '<td class="sl-sum-damagedQty" title="损坏合计 ' + sumDamQty + ' 件，损失 ' + fmtMoney(sumDamAmt) + '">' + sumDamQty + '</td>' +
+            '<td class="sl-sum-damagedAmt">' + fmtMoney(sumDamAmt) + '</td>' +
+            '<td title="过期/损坏合计 ' + sumExpiredQty + ' 件，损失 ' + fmtMoney(sumLostAmt) + '" style="font-weight:normal;color:var(--ds-text-3);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">损失 ' + fmtMoney(sumLostAmt) + '</td>' +
+            '<td></td>' +
+            '</tr>' +
+            // 盈利分析行 — 整行跨所有列，内部用 flex 布局左标签右数值
+            '<tr class="sl-profit-row" style="background:var(--ds-warn);border-top:2px solid var(--ds-warn);">' +
+            '<td colspan="' + (17 + getBatchCount()) + '" style="padding:8px 16px;">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;">' +
+                '<span style="display:inline-flex;align-items:center;gap:10px;font-weight:400;">' +
+                  '<button type="button" class="btn btn-outline-primary btn-sm sl-addrow-inline" id="sl-btn-addrow" title="在表格末尾新增一行空白商品">增加行</button>' +
+                  '<span style="font-size:var(--ds-fs-xs);color:var(--ds-text-3);font-weight:400;">表格内可直接输入，首次输入自动保存</span>' +
+                '</span>' +
+                '<span style="display:inline-flex;justify-content:flex-end;gap:10px;align-items:center;font-weight:700;font-size:14px;flex-wrap:wrap;">' +
+                '<span>销售金额总合计：<b class="sl-profit-sale" style="color:var(--ds-accent);">' + fmtMoney(sumSaleAmount) + '</b> 元</span>' +
+                '<span style="color:var(--ds-text-3);">−</span>' +
+                '<span>进货单总金额合计：<b class="sl-profit-cost-text" style="color:var(--ds-warn);" title="综合=各月之和（各月视图中手工填的金额优先）；如需手工填写请切换到按月视图">' + fmtMoney(_effectiveCost) + '</b> 元</span>' +
+                '<span style="color:var(--ds-text-3);">−</span>' +
+                '<span>过期/损坏总金额合计：<b class="sl-profit-loss" style="color:var(--ds-danger);">' + fmtMoney(sumLostAmt) + '</b> 元</span>' +
+                '<span style="color:var(--ds-text-3);">=</span>' +
+                '<span>盈利金额总合计：<b class="sl-profit-profit" style="' + profitStyle + 'font-size:16px;">' + fmtMoney(sumProfit) + '</b> 元</span>' +
+                '</span>' +
+              '</div>' +
+            '</td>' +
+            '</tr>';
+    }
+
+    /** 绑定事件 */
+    function bindEvents() {
+        // 防卡死：本页每次 render() 都会重建 DOM 并重新绑定；
+        // document 级委托事件若不解绑会逐次叠加，几次切换后一次点击触发几十上百次渲染 → 页面卡死。
+        $(document).off('.slg');
+
+        // 窗口缩放：空状态行高度跟着卡片走（只绑一次）
+        if (!window.__slResizeBound) {
+            window.__slResizeBound = true;
+            window.addEventListener('resize', function () {
+                if (typeof window.fitSlEmptyState === 'function') window.fitSlEmptyState();
+            });
+        }
+
+        // 行内直接编辑：名称/销售单价 失焦或回车即保存
+        $(document).on('change.slg', '.sl-table .sl-cell', function () { saveCell(this); });
+        $(document).on('keydown.slg', '.sl-table input.sl-cell', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); this.blur(); }
+        });
+        // 表格下方「＋ 增加行」
+        $(document).on('click.slg', '#sl-btn-addrow', addBlankRow);
+
+        // 搜索框：输入即筛选（只局部重绘汇总卡片与表格，搜索框不重建 → 输入焦点不丢失）
+        $(document).on('input.slg', '#sl-search', function () {
+            searchKeyword = $(this).val();
+            refreshTableOnly();
+        });
+        // Esc 快速清空搜索
+        $(document).on('keydown.slg', '#sl-search', function (e) {
+            if (e.key === 'Escape' || e.keyCode === 27) {
+                $(this).val('');
+                searchKeyword = '';
+                refreshTableOnly();
+            }
+        });
+        // 工具栏导出
+        $('#sl-btn-export').on('click', exportExcel);
+        // 工具栏导入 / 下载模板
+        $('#sl-btn-import').on('click', function () { $('#slImportFile').val('').click(); });
+        $('#sl-btn-template').on('click', downloadTemplate);
+
+        // 月模式工具栏「新增商品」→ 打开商品弹窗（自动聚焦当前月份的进货数量输入框）
+        $(document).on('click.slg', '#sl-btn-add-top', function () {
+            var m = parseInt($('.sl-month-tab.btn-primary').attr('data-m'), 10) || null;
+            openProductModal(null, m);
+        });
+
+        // 弹窗里过期数量变化 → 自动按销售单价算金额
+        $(document).on('input.slg change.slg', '#sl-f-expiredQty, #sl-f-salePrice, #sl-f-damagedQty, .sl-m-qty', function () {
+            var expiredQty = parseInt($('#sl-f-expiredQty').val()) || 0;
+            var salePrice = parseFloat($('#sl-f-salePrice').val()) || 0;
+            if (expiredQty <= 0 || salePrice <= 0) { $('#sl-f-expiredAmount').val(''); return; }
+            var amt = Math.round(expiredQty * salePrice * 100) / 100;
+            $('#sl-f-expiredAmount').val(amt);
+        });
+
+        // 导出（exportExcel 已在 bindEvents 开头绑定，此处不再重复绑定）
+
+        // 行操作：编辑、删除
+        $(document).on('click.slg', '.btn-edit', function () {
+            var id = $(this).data('id');
+            var list = getCurrentData();
+            var item = list.find(function (x) { return x.id === id; });
+            if (item) openProductModal(item);
+        });
+        $(document).on('click.slg', '.btn-del', function () {
+            var id = $(this).data('id');
+            var list = getCurrentData();
+            var item = list.find(function (x) { return x.id === id; });
+            if (!item) return;
+            SJ.Utils.confirm('确定删除商品「' + item.name + '」吗？', function () {
+                var newList = list.filter(function (x) { return x.id !== id; });
+                setCurrentData(newList);
+                clearCostOverridesIfEmpty(newList);
+                render();
+            });
+        });
+
+        // 上学期库存内联编辑（仅「上学期无数据」时可用；手工录入后即锁定为本学期期初）
+        $(document).on('change.slg', '.sl-prev-input', function (e) {
+            e.stopPropagation();
+            var id = $(this).data('id');
+            var raw = $(this).val();
+            var qty = Math.max(0, parseInt(raw) || 0);
+            if (raw === '' || raw === null) return;                 // 留空=未录入，不建档
+            var r = ensureItem(id);
+            var list = r.list, item = r.item;
+            var nameInRow = $.trim($(this).closest('tr').find('.col-name input').val() || '');
+            // 空行必须填了商品名称才建档，避免产生无名记录
+            if (r.isNew && !nameInRow) {
+                SJ.Utils.alert('请先填写商品名称，再录入上学期库存', 'warning');
+                $(this).val('');
+                return;
+            }
+            if (r.isNew && !item.name) item.name = nameInRow;
+            item.prevStock = qty;
+            item.prevStockSynced = false;                           // 手工录入 → 不锁定
+            delete item.prevStockFrom;
+            item.updatedAt = Date.now();
+            setCurrentData(list);
+            $(this).toggleClass('has-value', qty > 0);
+            if (currentMonth > 0) { render(); return; }
+            updateRowDependentCells(item);
+            updateSummaryRow(list);
+        });
+
+        // 进货单元格内联编辑（输入数量 → 自动保存并重算本行 + 合计行）
+        $(document).on('change.slg', '.sl-purchase-input', function (e) {
+            e.stopPropagation();
+            var id = $(this).data('id');
+            var month = String($(this).data('month'));
+            var qty = Math.max(0, parseInt($(this).val()) || 0);
+            var r = ensureItem(id);
+            var list = r.list, item = r.item;
+            if (r.isNew && !qty) return;   // 空行未填写数量，不建档
+            if (!item.purchase) item.purchase = {};
+            if (qty > 0) {
+                if (!item.purchase[month]) item.purchase[month] = {};
+                item.purchase[month].qty = qty;
+                $(this).addClass('has-value');
+            } else {
+                delete item.purchase[month];
+                $(this).removeClass('has-value');
+            }
+            item.updatedAt = Date.now();
+            setCurrentData(list);
+            // 按月视图下整表重渲（上月库存/剩余/盈利都变了）
+            if (currentMonth > 0) { render(); return; }
+            // 局部刷新本行依赖单元格 + 合计行（不重渲表格以保留输入焦点）
+            updateRowDependentCells(item);
+            updateSummaryRow(list);
+        });
+
+        // 月份切换标签
+        $(document).on('click.slg', '.sl-month-tab', function () {
+            currentMonth = parseInt($(this).data('m')) || 0;
+            render();
+        });
+
+        // 按月视图：当月销售/过期/损坏 内联编辑（保存到 item.months[当前月]）
+        $(document).on('change.slg', '.sl-mqty-input', function (e) {
+            e.stopPropagation();
+            var id = $(this).data('id');
+            var field = $(this).data('field'); // sale | expired | damaged | counted
+            var raw = $(this).val();
+            if (currentMonth < 1) return;
+            var r = ensureItem(id);
+            var list = r.list, item = r.item;
+            if (r.isNew && (raw === '' || raw === null)) return;   // 空行未填写内容，不建档
+            if (!item.months) item.months = {};
+            if (!item.months[currentMonth]) item.months[currentMonth] = {};
+            var entry = item.months[currentMonth];
+            if (field === 'counted') {
+                // 当月剩余（盘点）：留空=清除盘点，恢复账面自动计算/手动销售
+                if (raw === '' || raw === null) {
+                    delete entry.counted;
+                } else {
+                    entry.counted = Math.max(0, parseInt(raw) || 0);
+                }
+            } else if (field === 'sale') {
+                // 手动改销售 → 清除当月盘点，避免两套口径冲突
+                delete entry.counted;
+                entry.sale = Math.max(0, parseInt(raw) || 0);
+            } else {
+                entry[field] = Math.max(0, parseInt(raw) || 0);
+            }
+            item.updatedAt = Date.now();
+            setCurrentData(list);
+            render();
+        });
+
+        // 剩余数量内联编辑 - 实时预览（每次按键都更新显示，但不保存到 localStorage）
+        $(document).on('input.slg', '.sl-remaining-input', function (e) {
+            e.stopPropagation();
+            var id = $(this).data('id');
+            var val = $(this).val();
+            var list = getCurrentData();
+            var item = list.find(function (x) { return x.id === id; });
+            if (!item) return;
+            // 创建一个临时副本用于计算（不修改原始数据）
+            var tempItem = $.extend({}, item);
+            if (val === '' || val === null) {
+                delete tempItem.countedRemaining;
+            } else {
+                tempItem.countedRemaining = Math.max(0, parseInt(val) || 0);
+            }
+            updateRowDependentCells(tempItem);
+            updateSummaryRow(list, tempItem, id);
+        });
+
+        // 剩余数量内联编辑（盘点实存 → 覆盖自动计算值；清空则恢复自动算）
+        $(document).on('change.slg', '.sl-remaining-input', function (e) {
+            e.stopPropagation();
+            var id = $(this).data('id');
+            var val = $(this).val();
+            var r = ensureItem(id);
+            var list = r.list, item = r.item;
+            if (r.isNew && (val === '' || val === null)) return;   // 空行未填写内容，不建档
+            if (val === '' || val === null) {
+                delete item.countedRemaining;
+                $(this).removeClass('has-value');
+            } else {
+                item.countedRemaining = Math.max(0, parseInt(val) || 0);
+                $(this).addClass('has-value');
+            }
+            item.updatedAt = Date.now();
+            setCurrentData(list);
+            updateRowDependentCells(item);
+            updateSummaryRow(list);
+        });
+
+        // 综合视图：过期/损坏数量内联编辑（整学期口径，写入 item.expiredQty / item.damagedQty）
+        $(document).on('change.slg', '.sl-loss-input', function (e) {
+            e.stopPropagation();
+            var id = $(this).data('id');
+            var field = $(this).data('field');   // expiredQty | damagedQty
+            var raw = $(this).val();
+            if (field !== 'expiredQty' && field !== 'damagedQty') return;
+            var r = ensureItem(id);
+            var list = r.list, item = r.item;
+            if (r.isNew && (raw === '' || raw === null)) return;   // 空行未填内容，不建档
+            item[field] = Math.max(0, parseInt(raw) || 0);
+            item.updatedAt = Date.now();
+            setCurrentData(list);
+            updateRowDependentCells(item);
+            updateSummaryRow(getCurrentData() || []);
+        });
+
+        // 输入时实时加宽输入框，避免多位数被裁剪隐藏
+        $(document).on('input.slg', '.sl-purchase-input, .sl-remaining-input, .sl-loss-input, .sl-profit-cost-input', function () {
+            fitInputMinWidth(this);
+        });
+
+        // 窗口尺寸变化时重测盈利行高度，保证合计行吸底位置准确
+        $(window).on('resize.slg', function () { if (window.updateSlSummaryOffset) window.updateSlSummaryOffset(); });
+
+        // 盈利分析行 — 进货单总金额合计（仅月模式可手工填写，覆盖值按月保存 manualCostByMonth）
+        $(document).on('input.slg change.slg', '.sl-profit-cost-input', function (e) {
+            var mAttr = parseInt($(this).data('month')) || 0;
+            if (!mAttr) return; // 综合模式不支持输入
+            if (e.type !== 'change') return; // 输入过程中不打断，回车/失焦才保存
+            var rawM = $(this).val();
+            var map = Object.assign({}, getOverride().manualCostByMonth || {});
+            if (rawM === '' || rawM === null) {
+                delete map[mAttr];
+            } else {
+                var numM = parseFloat(rawM);
+                if (!isNaN(numM) && numM >= 0) map[mAttr] = numM;
+            }
+            setOverride({ manualCostByMonth: map });
+            render();
+        });
+
+        // ============ 备注栏 → 过期/损坏 弹窗 ============
+        var _lossItemId = null;
+
+        // 点击备注栏 → 打开弹窗
+        $(document).on('click.slg', '.sl-remark-cell-clickable', function (e) {
+            e.stopPropagation();
+            var id = $(this).data('id');
+            var list = getCurrentData();
+            var item = list.find(function (x) { return x.id === id; });
+            if (!item) return;
+            _lossItemId = id;
+
+            // 填值
+            $('#sl-loss-goods-name').text('' + item.name + ' — 进货单价 ' + fmtMoney(calcAvgCostPrice(item)));
+            $('#sl-loss-avgcost').text(fmtMoney(calcAvgCostPrice(item)));
+            $('#sl-loss-expired-qty').val(item.expiredQty || '');
+            $('#sl-loss-damaged-qty').val(item.damagedQty || '');
+            $('#sl-loss-remark').val(item.remark || '');
+            // 自动算金额（显示当前值）
+            updateLossModalPreview();
+
+            var modal = new bootstrap.Modal($('#slLossModal')[0]);
+            modal.show();
+        });
+
+        // 弹窗里过期/损坏数量变化 → 实时算金额预览
+        $(document).on('input.slg change.slg', '#sl-loss-expired-qty, #sl-loss-damaged-qty', function () {
+            updateLossModalPreview();
+        });
+
+        // 保存按钮
+        $(document).on('click.slg', '#sl-btn-save-loss', function () {
+            if (!_lossItemId) return;
+            var list = getCurrentData();
+            var item = list.find(function (x) { return x.id === _lossItemId; });
+            if (!item) return;
+
+            var expiredQty = Math.max(0, parseInt($('#sl-loss-expired-qty').val()) || 0);
+            var damagedQty = Math.max(0, parseInt($('#sl-loss-damaged-qty').val()) || 0);
+            var remark = $.trim($('#sl-loss-remark').val());
+
+            var _lossSp = item.salePrice || 0;
+            item.expiredQty = expiredQty;
+            item.expiredAmount = Math.round(expiredQty * _lossSp * 100) / 100;
+            item.damagedQty = damagedQty;
+            item.damagedAmount = Math.round(damagedQty * _lossSp * 100) / 100;
+            item.remark = remark;
+            item.updatedAt = Date.now();
+
+            setCurrentData(list);
+            bootstrap.Modal.getInstance($('#slLossModal')[0]).hide();
+            render();
+        });
+
+        /** 弹窗内自动算金额预览 */
+        function updateLossModalPreview() {
+            var expiredQty = Math.max(0, parseInt($('#sl-loss-expired-qty').val()) || 0);
+            var damagedQty = Math.max(0, parseInt($('#sl-loss-damaged-qty').val()) || 0);
+            var avgCost = parseFloat($('#sl-loss-avgcost').text()) || 0;
+            var expAmt = Math.round(expiredQty * avgCost * 100) / 100;
+            var damAmt = Math.round(damagedQty * avgCost * 100) / 100;
+            $('#sl-loss-expired-amt').text(fmtMoney(expAmt));
+            $('#sl-loss-damaged-amt').text(fmtMoney(damAmt));
+            $('#sl-loss-total-amt').text(fmtMoney(expAmt + damAmt));
+        }
+    }
+
+    /** 局部更新某行依赖单元格（进货数量变化时） */
+    function updateRowDependentCells(item) {
+        var $row = $('tr[data-id="' + item.id + '"]');
+        if ($row.length === 0) return;
+        var totalQty = calcTotalQty(item);
+        var avgCost = calcAvgCostPrice(item);
+        var totalCost = calcTotalCost(item);
+        var saleQty = calcSaleQtyDisplay(item);
+        var remainingQty = calcRemainingQtyFinal(item);
+        var salePrice = item.salePrice || 0;
+        var saleAmount = calcSaleAmountDisplay(item);
+        var remainingAmount = Math.round(remainingQty * salePrice * 100) / 100;
+        $row.find('.sl-cell-totalQty').text(totalQty);
+        // 剩余数量单元格内是输入框：只更新 placeholder（自动算值），不覆盖用户输入的盘点值
+        $row.find('.sl-remaining-input').attr('placeholder', calcRemainingQtyAuto(item));
+        // 反推的销售数量和销售金额
+        $row.find('.sl-cell-saleQty').text(saleQty);
+        $row.find('.sl-cell-saleAmount').text(fmtMoney(saleAmount));
+        $row.find('.sl-cell-remainingAmount').text(fmtMoney(remainingAmount));
+        // 过期/损坏数量 + 金额（综合视图整学期口径）
+        var _eQ2 = getEffectiveExpired(item), _dQ2 = getEffectiveDamaged(item);
+        $row.find('.sl-cell-expiredAmt').text(fmtMoney(Math.round(_eQ2 * salePrice * 100) / 100));
+        $row.find('.sl-cell-damagedAmt').text(fmtMoney(Math.round(_dQ2 * salePrice * 100) / 100));
+    }
+
+    /** 局部更新合计行 + 盈利分析行 — optOverrideItem/optOverrideId 用于 input 实时预览时临时覆盖某一行 */
+    function updateSummaryRow(list, optOverrideItem, optOverrideId) {
+        // 搜索生效时，合计行/顶部卡片只统计筛选结果（与表格保持一致）
+        list = filterList(list, searchKeyword);
+        var sumTotalQty = 0, sumCost = 0, sumSaleQty = 0, sumSaleAmount = 0, sumRemainingQty = 0, sumRemainAmt = 0;
+        var sumExpQty = 0, sumExpAmt = 0, sumDamQty = 0, sumDamAmt = 0, sumExpiredQty = 0, sumLostAmt = 0;
+        list.forEach(function (item) {
+            var it = (optOverrideId && optOverrideItem && item.id === optOverrideId) ? optOverrideItem : item;
+            sumTotalQty += calcTotalQty(it);
+            sumCost += calcTotalCost(it);
+            sumSaleQty += calcSaleQtyDisplay(it);
+            sumSaleAmount += calcSaleAmountDisplay(it);
+            sumRemainingQty += calcRemainingQtyFinal(it);
+            sumRemainAmt += Math.round(calcRemainingQtyFinal(it) * (it.salePrice || 0) * 100) / 100;
+            var _eU = getEffectiveExpired(it), _dU = getEffectiveDamaged(it), _spU = it.salePrice || 0;
+            sumExpQty += _eU; sumDamQty += _dU;
+            sumExpAmt += Math.round(_eU * _spU * 100) / 100;
+            sumDamAmt += Math.round(_dU * _spU * 100) / 100;
+            sumExpiredQty += _eU + _dU;
+            sumLostAmt += Math.round((_eU + _dU) * _spU * 100) / 100;
+        });
+        sumCost = Math.round(sumCost * 100) / 100;
+        sumSaleAmount = Math.round(sumSaleAmount * 100) / 100;
+
+        // 进货单总金额（学校口径）：综合模式不支持手工填写 = Σ各月有效进货金额（各月手工值优先）> Σ逐商品进货成本
+        var semesterCost = getSemesterCostInfo(list);
+        var _effectiveCost = semesterCost.eff;
+
+        var sumProfit = Math.round((sumSaleAmount - _effectiveCost - sumLostAmt) * 100) / 100;
+        for (var m = 1; m <= getBatchCount(); m++) {
+            var mQty = 0;
+            list.forEach(function (item) {
+                var md = (item.purchase || {})[m] || {};
+                mQty += (md.qty || 0);
+            });
+            $('.sl-sum-month[data-month="' + m + '"]').text(mQty);
+        }
+        $('.sl-sum-totalQty').text(sumTotalQty);
+        $('.sl-sum-saleQty').text(sumSaleQty);
+        $('.sl-sum-remainingQty').text(sumRemainingQty);
+        $('.sl-sum-saleAmount').text(fmtMoney(sumSaleAmount));
+        $('.sl-sum-remainAmt').text(fmtMoney(Math.round(sumRemainAmt * 100) / 100));
+        $('.sl-sum-expiredQty').text(sumExpQty);
+        $('.sl-sum-expiredAmt').text(fmtMoney(sumExpAmt));
+        $('.sl-sum-damagedQty').text(sumDamQty);
+        $('.sl-sum-damagedAmt').text(fmtMoney(sumDamAmt));
+        // 盈利分析行刷新（综合模式进货单总金额为只读，由每月进货自动汇总）
+        $('.sl-profit-cost-text').text(fmtMoney(_effectiveCost));
+        $('.sl-profit-sale').text(fmtMoney(sumSaleAmount));
+        $('.sl-profit-loss').text(fmtMoney(sumLostAmt));
+        var profitCls = sumProfit >= 0 ? 'color:var(--ds-ok);' : 'color:var(--ds-danger);';
+        var $profit = $('.sl-profit-profit');
+        $profit.text(fmtMoney(sumProfit));
+        // 只改 color，保留原 style
+        var baseStyle = $profit.attr('style') || '';
+        $profit.attr('style', baseStyle.replace(/color:[^;]+;?/, '') + profitCls);
+        // 顶部汇总卡片同步刷新（口径与 render() 一致）
+        updateSummaryCards(list, optOverrideItem, optOverrideId);
+    }
+
+    /** 局部更新顶部汇总卡片（库存总数量/销售总数量/销售总金额/剩余库存/库存估值/总盈利） */
+    function updateSummaryCards(list, optOverrideItem, optOverrideId) {
+        if ($('#sl-stat-totalQty').length === 0) return;
+        var gTotalQty = 0, gSaleQty = 0, gSaleAmount = 0, gRemainingQty = 0;
+        var gInventoryAmount = 0, gLostAmt = 0;
+        list.forEach(function (item) {
+            var it = (optOverrideId && optOverrideItem && item.id === optOverrideId) ? optOverrideItem : item;
+            gTotalQty += calcTotalQty(it);
+            gSaleQty += calcSaleQtyDisplay(it);
+            gSaleAmount += calcSaleAmountDisplay(it);
+            var _r = calcRemainingQtyFinal(it);
+            gRemainingQty += _r;
+            gInventoryAmount += Math.round(_r * (it.salePrice || 0) * 100) / 100;
+            gLostAmt += Math.round((getEffectiveExpired(it) + getEffectiveDamaged(it)) * (it.salePrice || 0) * 100) / 100;
+        });
+        gSaleAmount = Math.round(gSaleAmount * 100) / 100;
+        gInventoryAmount = Math.round(gInventoryAmount * 100) / 100;
+
+        // 进货单总金额（学校口径，与 render() 同口径）：综合模式不支持手工填写 = Σ各月有效进货金额 > Σ逐商品进货成本
+        var semesterCost = getSemesterCostInfo(list);
+        var gProfit = Math.round((gSaleAmount - semesterCost.eff - gLostAmt) * 100) / 100;
+
+        $('#sl-stat-totalQty').text(gTotalQty);
+        $('#sl-stat-saleQty').text(gSaleQty);
+        $('#sl-stat-saleAmount').text(fmtMoney(gSaleAmount));
+        $('#sl-stat-remainingQty').text(gRemainingQty);
+        $('#sl-stat-inventoryAmount').text(fmtMoney(gInventoryAmount));
+        var $pCard = $('#sl-stat-profit');
+        $pCard.text(fmtMoney(gProfit));
+        $pCard.removeClass('v-profit-p v-profit-n').addClass(gProfit >= 0 ? 'v-profit-p' : 'v-profit-n');
+    }
+
+    /** 打开商品编辑弹窗 */
+    var _editingId = null;
+    var _focusMonth = null;
+
+    function openProductModal(item, focusMonth) {
+        _focusMonth = focusMonth || null;
+        var isNew = !item;
+        _editingId = item ? item.id : null;
+        // 月模式下新增 → 精简表单：只保留 名称/销售单价/当月进货数量
+        var simple = isNew && !!_focusMonth;
+        $('#slProductModal').toggleClass('sl-simple', simple);
+        $('#sl-product-modal-title').text(isNew ? (simple ? '新增商品（' + getBatchLabel(_focusMonth) + '）' : '新增商品') : '编辑商品：' + item.name);
+        $('#sl-purchase-title').text(simple ? '当月进货（' + getBatchLabel(_focusMonth) + '）' : '各次进货记录（数量）');
+
+        if (isNew) {
+            $('#sl-f-name').val('');
+            $('#sl-f-salePrice').val('');
+            $('#sl-f-costPrice').val('');
+            $('#sl-f-saleQty').val('');
+            $('#sl-f-expiredQty').val('');
+            $('#sl-f-expiredAmount').val('');
+            $('#sl-f-remark').val('');
+        } else {
+            $('#sl-f-name').val(item.name);
+            $('#sl-f-salePrice').val(item.salePrice || '');
+            $('#sl-f-costPrice').val(item.costPrice || '');
+            $('#sl-f-saleQty').val(item.saleQty || '');
+            $('#sl-f-expiredQty').val(item.expiredQty || '');
+            $('#sl-f-expiredAmount').val(item.expiredAmount || '');
+            $('#sl-f-remark').val(item.remark || '');
+        }
+
+        // 渲染动态批次进货输入（仅数量；进货单价由系统按 进货总价÷总进货数量 自动计算）
+        var html = '';
+        var purchase = item ? (item.purchase || {}) : {};
+        var batchCount = getBatchCount();
+        for (var m = 1; m <= batchCount; m++) {
+            var mData = purchase[m] || {};
+            var cls = (mData.qty ? 'has-data' : '') + (m === _focusMonth ? ' sl-current' : '');
+            html += '<div class="month-box ' + cls + '">' +
+                '  <div class="month-title">' + getBatchLabel(m) + '</div>' +
+                '  <div class="input-group input-group-sm">' +
+                '    <span class="input-group-text" style="font-size:11px;">数量</span>' +
+                '    <input type="number" min="0" step="1" class="form-control sl-m-qty" data-month="' + m + '" value="' + (mData.qty || '') + '">' +
+                '  </div>' +
+                '</div>';
+        }
+        $('#sl-purchase-grid').html(html);
+
+        var modal = new bootstrap.Modal($('#slProductModal')[0]);
+        modal.show();
+
+        // 聚焦指定批次
+        if (_focusMonth) {
+            setTimeout(function () {
+                var $input = $('.sl-m-qty[data-month="' + _focusMonth + '"]');
+                if ($input.length) {
+                    $input[0].scrollIntoView({ block: 'center' });
+                    $input.focus();
+                }
+            }, 200);
+        }
+    }
+
+    /** 保存商品（一次性委托，不带 .slg 命名空间） */
+    $(document).on('click', '#sl-btn-save-product', function () {
+        var name = $.trim($('#sl-f-name').val());
+        if (!name) { SJ.Utils.alert('请填写商品名称'); $('#sl-f-name').focus(); return; }
+
+        var costPrice = parseFloat($('#sl-f-costPrice').val()) || 0;
+        var salePrice = parseFloat($('#sl-f-salePrice').val()) || 0;
+        var saleQty = parseInt($('#sl-f-saleQty').val()) || 0;
+        var expiredQty = parseInt($('#sl-f-expiredQty').val()) || 0;
+        var expiredAmount = parseFloat($('#sl-f-expiredAmount').val()) || 0;
+        var remark = $.trim($('#sl-f-remark').val());
+
+        // 收集动态批次进货（仅数量）
+        var purchase = {};
+        var batchCount = getBatchCount();
+        for (var m = 1; m <= batchCount; m++) {
+            var qty = parseInt($('.sl-m-qty[data-month="' + m + '"]').val()) || 0;
+            if (qty > 0) {
+                purchase[m] = { qty: qty };
+            }
+        }
+
+        var list = getCurrentData();
+        var term = SJ.Utils.getCurrentTerm();
+
+        if (_editingId) {
+            // 编辑
+            var item = list.find(function (x) { return x.id === _editingId; });
+            if (item) {
+                item.name = name;
+                item.costPrice = costPrice;
+                item.salePrice = salePrice;
+                item.saleQty = saleQty;
+                item.expiredQty = expiredQty;
+                item.expiredAmount = expiredAmount;
+                item.remark = remark;
+                item.purchase = purchase;
+                item.updatedAt = Date.now();
+            }
+        } else {
+            // 新增：检查同名商品
+            var exists = list.find(function (x) { return x.name === name; });
+            if (exists) {
+                SJ.Utils.confirm('商品「' + name + '」已存在，是否合并到该商品记录中（进货数量会累加到原记录）？', function () {
+                    // 合并：进货数量累加
+                    Object.keys(purchase).forEach(function (m) {
+                        var existing = exists.purchase[m];
+                        var incoming = purchase[m];
+                        if (existing) {
+                            existing.qty = (existing.qty || 0) + incoming.qty;
+                        } else {
+                            exists.purchase[m] = incoming;
+                        }
+                    });
+                    // 其他字段取较大值
+                    if (costPrice > 0) exists.costPrice = costPrice;
+                    exists.saleQty = Math.max(exists.saleQty || 0, saleQty);
+                    if (salePrice > 0) exists.salePrice = salePrice;
+                    exists.expiredQty = Math.max(exists.expiredQty || 0, expiredQty);
+                    exists.expiredAmount = Math.max(exists.expiredAmount || 0, expiredAmount);
+                    if (remark) exists.remark = remark;
+                    exists.updatedAt = Date.now();
+                    setCurrentData(list);
+                    bootstrap.Modal.getInstance($('#slProductModal')[0]).hide();
+                    render();
+                });
+                return;
+            }
+            list.push({
+                id: SJ.Utils.genId ? SJ.Utils.genId() : ('sl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)),
+                term: term,
+                code: nextCode(list),
+                name: name,
+                prevStock: 0,
+                costPrice: costPrice,
+                purchase: purchase,
+                saleQty: saleQty,
+                salePrice: salePrice,
+                expiredQty: expiredQty,
+                expiredAmount: expiredAmount,
+                damagedQty: 0,
+                damagedAmount: 0,
+                remark: remark,
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+            });
+        }
+
+        setCurrentData(list);
+        bootstrap.Modal.getInstance($('#slProductModal')[0]).hide();
+        render();
+    });
+
+    /** 该月是否有任何商品需要导出（同 buildMonthSheet 的过滤口径） */
+    function monthHasRow(list, m) {
+        for (var i = 0; i < list.length; i++) {
+            var item = list[i];
+            var carry = getMonthCarry(item, m);
+            var inQty = ((item.purchase || {})[m] || {}).qty || 0;
+            var saleQty = getMonthSale(item, m);
+            var rem = getMonthRemaining(item, m);
+            var exp = getMonthExpired(item, m), dam = getMonthDamaged(item, m);
+            if (carry || inQty || saleQty || rem || exp || dam || item.remark) return true;
+        }
+        return false;
+    }
+
+    /** 导出 Excel（mode：all=综合单工作表；bymonth=综合台账+按进货批次每月一个分工作表） */
+    function exportExcel() {
+        var list = getCurrentData();
+        if (!list || list.length === 0) { SJ.Utils.alert('暂无数据可导出'); return; }
+        var term = SJ.Utils.getCurrentTerm() || '';
+        var mode = $('#sl-export-mode').val() || 'all';
+        var X = window.XLSX;
+        var wb = X.utils.book_new();
+        X.utils.book_append_sheet(wb, buildLedgerSheet(list, ExcelExport.buildExportTitle(term, '超市台账')), '超市台账');
+        if (mode !== 'bymonth') {
+            ExcelExport.saveWorkbook(wb, ExcelExport.makeFileName(term, '超市台账', '导出'));
+            return;
+        }
+        // 分工作表：综合台账之后，每个有数据的月份一个 sheet（整月无任何数字的月份不生成空表）
+        var batchCount = getBatchCount();
+        for (var m = 1; m <= batchCount; m++) {
+            if (!monthHasRow(list, m)) continue;
+            X.utils.book_append_sheet(wb, buildMonthSheet(list, m, ExcelExport.buildExportTitle(term, '超市台账（' + getBatchLabel(m) + '）')), getBatchLabel(m));
+        }
+        ExcelExport.saveWorkbook(wb, ExcelExport.makeFileName(term, '超市台账（综合+分工作表）', '导出'));
+    }
+
+    /**
+     * 列宽 / 行高：以「超市台账导入模板」为准。原模板 21 列 Excel 宽度
+     * 8.83 / 13.83 / 19.78 / 15.83 / 12.78×5 / 11.89 / 15.83 / 13.83×9 / 8.83。
+     * SheetJS 的 wch 与实际宽度差 5/6 字符内边距，下面按表头名给出换算后的 wch，
+     * 综合 / 分月 / 模板三类工作表都按表头名取宽度，保证版式统一。
+     */
+    var TPL_COL_W = {
+        '序号': 8, '商品编号': 13, '商品名称': 18.95,
+        '总数量': 11.06, '货物总金额': 15, '销售数量': 13, '剩余数量': 13,
+        '销售单价': 13, '销售金额': 13, '余下金额': 13,
+        '过期数量': 13, '过期金额': 13, '损坏数量': 13, '损坏金额': 13,
+        '备注': 8
+    };
+    var TPL_COL_W_MONTH = 11.95;   // 各月份进货列（9月…1月）
+    var TPL_COL_W_STOCK = 15;      // 「上学期库存」「9月份库存」等结转列
+
+    /** 按表头名生成 !cols；未登记的列（如分月表的「本月剩余」）回落到 13 字符 */
+    function exportCols(headers) {
+        return (headers || []).map(function (h) {
+            var name = String(h || '');
+            var w = TPL_COL_W[name];
+            if (w == null) w = /库存/.test(name) ? TPL_COL_W_STOCK : (/月$/.test(name) ? TPL_COL_W_MONTH : 13);
+            return { wch: w };
+        });
+    }
+
+    /** 行高：标题 34pt、其余 28pt（模板口径）；表格线由 applyStandardSheetStyle 统一加细黑边 */
+    function applyTplRowHeight(ws, rowsN) {
+        ws['!rows'] = [];
+        for (var r = 0; r < rowsN; r++) ws['!rows'].push({ hpt: r === 0 ? 34 : 28 });
+    }
+
+    /** 构建「综合台账」工作表：明细 + 合计行 + 汇总区 + 签字落款 */
+    function buildLedgerSheet(list, titleText) {
+        // 构建导出数据
+        var headers = ['序号', '商品编号', '商品名称', '上学期库存'];
+        var batchCount = getBatchCount();
+        for (var m = 1; m <= batchCount; m++) { headers.push(getBatchLabel(m)); }
+        headers.push('总数量', '货物总金额', '销售数量', '剩余数量', '销售单价', '销售金额', '余下金额', '过期数量', '过期金额', '损坏数量', '损坏金额', '备注');
+
+        var rows = list.map(function (item, idx) {
+            var row = [idx + 1, item.code || '', item.name, item.prevStock || 0];
+            var purchase = item.purchase || {};
+            for (var m = 1; m <= batchCount; m++) {
+                var md = purchase[m] || {};
+                row.push(md.qty || 0);
+            }
+            row.push(
+                calcTotalQty(item),
+                calcTotalCost(item),
+                calcSaleQtyDisplay(item),
+                calcRemainingQtyFinal(item),
+                item.salePrice || 0,
+                calcSaleAmountDisplay(item),
+                Math.round(calcRemainingQtyFinal(item) * (item.salePrice || 0) * 100) / 100,
+                getEffectiveExpired(item),
+                Math.round(getEffectiveExpired(item) * (item.salePrice || 0) * 100) / 100,
+                getEffectiveDamaged(item),
+                Math.round(getEffectiveDamaged(item) * (item.salePrice || 0) * 100) / 100,
+                item.remark || ''
+            );
+            return row;
+        });
+
+        // 合计行
+        var sumRow = ['合计', '', '', 0];
+        for (var m = 1; m <= batchCount; m++) {
+            var q = 0;
+            list.forEach(function (it) {
+                var md = (it.purchase || {})[m] || {};
+                q += (md.qty || 0);
+            });
+            sumRow.push(q);
+        }
+        // 合计的上学期库存
+        var sumPrev = 0;
+        list.forEach(function (it) { sumPrev += (it.prevStock || 0); });
+        sumRow[3] = sumPrev;
+
+        var sumTotal = 0, sumCost = 0, sumSaleQty = 0, sumSaleAmount = 0, sumRemain = 0, sumRemainAmt = 0, sumExpQty = 0, sumExpAmt = 0, sumDamQty = 0, sumDamAmt = 0;
+        list.forEach(function (it) {
+            sumTotal += calcTotalQty(it);
+            sumCost += calcTotalCost(it);
+            sumSaleQty += calcSaleQtyDisplay(it);
+            sumSaleAmount += calcSaleAmountDisplay(it);
+            var _rQty = calcRemainingQtyFinal(it);
+            sumRemain += _rQty;
+            // 余下金额合计 = Σ 剩余数量 × 销售单价（即库存估值）
+            sumRemainAmt += Math.round(_rQty * (it.salePrice || 0) * 100) / 100;
+            sumExpQty += getEffectiveExpired(it);
+            // 过期/损坏金额：与每行明细口径一致（数量 × 销售单价），不读可能过期的存储字段
+            sumExpAmt += Math.round(getEffectiveExpired(it) * (it.salePrice || 0) * 100) / 100;
+            sumDamQty += getEffectiveDamaged(it);
+            sumDamAmt += Math.round(getEffectiveDamaged(it) * (it.salePrice || 0) * 100) / 100;
+        });
+        sumRemainAmt = Math.round(sumRemainAmt * 100) / 100;
+        sumRow.push(sumTotal, Math.round(sumCost * 100) / 100, sumSaleQty, sumRemain, '', Math.round(sumSaleAmount * 100) / 100, sumRemainAmt, sumExpQty, Math.round(sumExpAmt * 100) / 100, sumDamQty, Math.round(sumDamAmt * 100) / 100, '');
+        rows.push(sumRow);
+
+        // 汇总行（与页面顶部卡片一致）
+        var grandInventoryAmount = 0;
+        list.forEach(function (it) {
+            var _rQty = calcRemainingQtyFinal(it);
+            grandInventoryAmount += Math.round(_rQty * (it.salePrice || 0) * 100) / 100;
+        });
+        grandInventoryAmount = Math.round(grandInventoryAmount * 100) / 100;
+        // 综合口径：进货单总金额 = Σ各月（各月手工值优先），综合模式不支持手工填写（与页面一致）
+        var semesterCost = getSemesterCostInfo(list);
+        var _effCost = semesterCost.eff;
+        // 总盈利 = 销售总金额 − 进货单总金额 − 过期/损坏损失（售价口径，与页面一致）
+        var grandProfit = Math.round((sumSaleAmount - _effCost - Math.round(sumExpAmt * 100) / 100 - Math.round(sumDamAmt * 100) / 100) * 100) / 100;
+
+        rows.push([]); // 空行分隔
+        // 汇总行：标签占 A:C（后续合并），数值放 D 列，避免长标签被截断
+        var _sumStartIdx = rows.length; // 汇总区在 rows 中的起始下标
+        var _sumLabels = [
+            ['商品种类', list.length, false],
+            ['库存总数量', sumTotal, false],
+            ['销售总数量', sumSaleQty, false],
+            ['销售总金额', Math.round(sumSaleAmount * 100) / 100, true],
+            ['剩余库存', sumRemain, false],
+            ['库存估值（= 余下金额合计）', grandInventoryAmount, true],
+            ['进货单总金额（盈利减项）', _effCost, true],
+            ['过期损失金额（售价口径）', Math.round(sumExpAmt * 100) / 100, true],
+            ['损坏损失金额（售价口径）', Math.round(sumDamAmt * 100) / 100, true],
+            ['总盈利（= 销售总金额 - 进货单总金额 - 过期损失 - 损坏损失）', grandProfit, true]
+        ];
+        // 分月明细：每个月一行，紧跟「进货单总金额（盈利减项）」下面，导出后能直接看到每月金额
+        (function () {
+            var _bc = getBatchCount(), _at = _sumLabels.length - 3;
+            for (var _m = _bc; _m >= 1; _m--) {
+                var _ci = getMonthCostInfo(list, _m);
+                _sumLabels.splice(_at, 0, ['进货单总金额（' + getBatchLabel(_m) + '）', _ci.eff, true]);
+            }
+        })();
+        _sumLabels.forEach(function (pair) { rows.push([pair[0], '', '', '', '', pair[1] + (pair[2] ? ' 元' : '')]); });
+
+        // 签章与落款
+        rows.push([]);
+        var _sigRowIdx = rows.length;
+        rows.push(['部门主管签字：', '', '', '', '核实人员签字：', '', '']);
+        rows.push([]);
+        // 落款靠表格右侧（距右边界留4列），日期不带"日期："前缀
+        var _footCol = Math.max(4, headers.length - 4);
+        var _footStartIdx = rows.length;
+        var _padRow = function (text) {
+            var r = []; for (var _pi = 0; _pi < _footCol; _pi++) r.push('');
+            r.push(text);
+            return r;
+        };
+        rows.push(_padRow('榮玲康胶队中小学'));
+        rows.push(_padRow('超市'));
+        rows.push(_padRow(new Date().getFullYear() + '年' + (new Date().getMonth() + 1) + '月' + new Date().getDate() + '日'));
+
+        // 生成工作表
+        var X = window.XLSX;
+        var COLS = headers.length;
+        var aoa = [[titleText], headers.slice()].concat(rows);
+        var sumRowIdx = 2 + list.length;   // 合计行索引（title=0, header=1, data从2开始，共list.length行）
+        var ws = X.utils.aoa_to_sheet(aoa);
+        ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: COLS - 1 } },
+            { s: { r: sumRowIdx, c: 0 }, e: { r: sumRowIdx, c: 1 } }];
+        // 汇总行标签合并 A:E（约58字符宽），保证最长标签完整显示；数值合并 F:G，避免金额被列宽裁剪
+        for (var _mi = 0; _mi < _sumLabels.length; _mi++) {
+            var _r0 = 2 + _sumStartIdx + _mi;
+            ws['!merges'].push({ s: { r: _r0, c: 0 }, e: { r: _r0, c: 4 } });
+            ws['!merges'].push({ s: { r: _r0, c: 5 }, e: { r: _r0, c: 6 } });
+        }
+        // 签字行：左 A:D 部门主管，右 E:G 核实人员
+        var _sigR = 2 + _sigRowIdx;
+        ws['!merges'].push({ s: { r: _sigR, c: 0 }, e: { r: _sigR, c: 3 } });
+        ws['!merges'].push({ s: { r: _sigR, c: 4 }, e: { r: _sigR, c: 6 } });
+        // 落款三行：合并到表格右侧（跨4列），完整显示
+        for (var _fi = 0; _fi < 3; _fi++) {
+            var _fr = 2 + _footStartIdx + _fi;
+            ws['!merges'].push({ s: { r: _fr, c: _footCol }, e: { r: _fr, c: Math.min(_footCol + 3, COLS - 1) } });
+        }
+        // 列宽：按「导入模板」固定列宽；行高：标题 34 / 其余 28（模板口径）
+        ws['!cols'] = exportCols(headers);
+        // 统一样式（标题/表头/数据/合计行），落款区单独处理
+        ExcelExport.applyStandardSheetStyle(ws, COLS, aoa.length, { sumRow: sumRowIdx, sumLabelEnd: 1, hasFooter: false });
+        applyTplRowHeight(ws, aoa.length);
+        // 合计行以下（分隔空行/汇总区/签字行/落款）一律不显示表格线
+        var _sumSecStart = 2 + _sumStartIdx;
+        var _sumSecEnd = _sumSecStart + _sumLabels.length;
+        var _footFirst = 2 + _footStartIdx;
+        for (var _sr = _sumSecStart - 1; _sr < aoa.length; _sr++) {
+            for (var _sc = 0; _sc < COLS; _sc++) {
+                var _ad = X.utils.encode_cell({ r: _sr, c: _sc });
+                if (!ws[_ad]) ws[_ad] = { t: 's', v: '' };
+                if (_sr >= _footFirst) {
+                    // 落款三行：16 号加粗右对齐，无边框
+                    ws[_ad].s = { font: { bold: true, name: '等线', sz: 16 },
+                                  alignment: { horizontal: 'right', vertical: 'center' } };
+                } else if (_sr === _sigR) {
+                    // 签字行：14 号加粗左对齐，无边框
+                    ws[_ad].s = { font: { bold: true, name: '等线', sz: 14 },
+                                  alignment: { horizontal: 'left', vertical: 'center' } };
+                } else if (_sr >= _sumSecStart && _sr < _sumSecEnd) {
+                    // 汇总行：加粗，标签左对齐、数值居中，无边框
+                    ws[_ad].s = { font: { bold: true, name: '等线', sz: 14 },
+                                  alignment: { horizontal: _sc <= 4 ? 'left' : 'center', vertical: 'center' } };
+                } else {
+                    // 其余空行：去掉默认表格线
+                    ws[_ad].s = {};
+                }
+            }
+        }
+
+        return ws;
+    }
+
+    /** 上月结转库存列的列名：第 1 批用「上学期库存」，之后用「9月份库存」这类格式 */
+    function getPrevStockLabel(m) {
+        if (m === 1) return '上学期库存';
+        var lbl = getBatchLabel(m - 1);
+        return /月$/.test(lbl) ? lbl + '份库存' : lbl + '库存';
+    }
+
+    /** 构建「分月」工作表：列出全部商品，上月库存逐月结转（= 上学期库存 + 至上月累计进货） */
+    function buildMonthSheet(list, m, titleText) {
+        var X = window.XLSX;
+        var headers = ['序号', '商品编号', '商品名称', getPrevStockLabel(m), getBatchLabel(m), '总数量', '货物总金额', '销售数量', '本月剩余', '销售单价', '销售金额', '剩余金额', '过期数量', '损坏数量', '备注'];
+        var rows = [];
+        var sPrev = 0, sIn = 0, sTotQty = 0, sCostAmt = 0, sSale = 0, sRem = 0, sExp = 0, sDam = 0, sSaleAmt = 0, sRemAmt = 0;
+        list.forEach(function (item) {
+            // 与页面「按月视图」同口径：上月库存逐月结转、销售/损耗取当月登记值
+            var carry = getMonthCarry(item, m);
+            var md = (item.purchase || {})[m] || {};
+            var inQty = md.qty || 0;
+            var totQty = carry + inQty;
+            var costAmt = Math.round(totQty * calcAvgCostPrice(item) * 100) / 100;   // 货物总金额 = 当月总数量 × 成本价（无进货价按售价）
+            var saleQty = getMonthSale(item, m);
+            var price = item.salePrice || 0;
+            var exp = getMonthExpired(item, m), dam = getMonthDamaged(item, m);
+            var rem = getMonthRemaining(item, m);
+            var saleAmt = Math.round(saleQty * price * 100) / 100;
+            var remAmt = Math.round(rem * price * 100) / 100;
+            // 本月整行都是 0（没结转、没进货、没销量、没损耗）→ 不导出，避免每个月都挂一堆全 0 行
+            if (!carry && !inQty && !saleQty && !rem && !exp && !dam && !item.remark) return;
+            rows.push([rows.length + 1, item.code || '', item.name, carry, inQty, totQty, costAmt, saleQty, rem, price, saleAmt, remAmt, exp, dam, item.remark || '']);
+            sPrev += carry; sIn += inQty; sTotQty += totQty; sCostAmt += costAmt; sSale += saleQty; sRem += rem; sExp += exp; sDam += dam;
+            sSaleAmt += saleAmt; sRemAmt += remAmt;
+        });
+        rows.push(['合计', '', '', sPrev, sIn, sTotQty, Math.round(sCostAmt * 100) / 100, sSale, sRem, '', Math.round(sSaleAmt * 100) / 100, Math.round(sRemAmt * 100) / 100, sExp, sDam, '']);
+        // 本月进货单总金额：放在合计行下面，回导时按「进货单总金额（9月）」认回来
+        var _mcRow = new Array(headers.length).fill('');
+        _mcRow[0] = '进货单总金额（' + getBatchLabel(m) + '）';
+        _mcRow[5] = getMonthCostInfo(list, m).eff;
+        rows.push(_mcRow);
+        var COLS = headers.length;
+        var aoa = [[titleText], headers.slice()].concat(rows);
+        var ws = X.utils.aoa_to_sheet(aoa);
+        var _sumR = aoa.length - 2;   // 合计行（最后一行是进货单总金额）
+        ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: COLS - 1 } },
+            { s: { r: _sumR, c: 0 }, e: { r: _sumR, c: 1 } },
+            { s: { r: aoa.length - 1, c: 0 }, e: { r: aoa.length - 1, c: 4 } }];
+        ws['!cols'] = exportCols(headers);
+        ExcelExport.applyStandardSheetStyle(ws, COLS, aoa.length, { sumRow: _sumR, sumLabelEnd: 1, hasFooter: false });
+        applyTplRowHeight(ws, aoa.length);
+        return ws;
+    }
+
+    // ========== 下载导入模板（表头与导出一致，数据格留空手填；已有商品带出名称） ==========
+    /** 构建「导入模板」表头：与导出/系统表格完全一致（含派生列；派生列不参与导入，模板中留空仅作版面对照） */
+    function buildImportHeaders() {
+        var headers = ['序号', '商品编号', '商品名称', '上学期库存'];
+        var batchCount = getBatchCount();
+        for (var m = 1; m <= batchCount; m++) headers.push(getBatchLabel(m));
+        headers.push('总数量', '货物总金额', '销售数量', '剩余数量', '销售单价', '销售金额', '余下金额', '过期数量', '过期金额', '损坏数量', '损坏金额', '备注');
+        return headers;
+    }
+
+    function downloadTemplate() {
+        if (!window.XLSX) { SJ.Utils.alert('导出库未加载，请刷新'); return; }
+        var X = window.XLSX;
+        var term = SJ.Utils.getCurrentTerm() || '';
+        var mode = $('#sl-export-mode').val() || 'all';
+        var wb = X.utils.book_new();
+
+        // 分工作表：每个进货批次（月份）一个 sheet，纯空白模板（含表头，30 行空行，不带任何已有数据）
+        if (mode === 'bymonth') {
+            var batchCountM = getBatchCount();
+            for (var m = 1; m <= batchCountM; m++) {
+                var mHeaders = ['序号', '商品编号', '商品名称', getPrevStockLabel(m), getBatchLabel(m), '总数量', '货物总金额', '销售数量', '剩余数量', '销售单价', '销售金额', '剩余金额', '过期数量', '损坏数量', '备注'];
+                var mRows = [];
+                for (var riM = 0; riM < 30; riM++) mRows.push(new Array(mHeaders.length).fill(''));
+                var mAoa = [[ExcelExport.buildExportTitle(term, '超市台账')]].concat([mHeaders], mRows);
+                var mws = X.utils.aoa_to_sheet(mAoa);
+                mws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: mHeaders.length - 1 } }];
+                mws['!cols'] = exportCols(mHeaders);
+                ExcelExport.applyStandardSheetStyle(mws, mHeaders.length, mAoa.length, { hasFooter: false });
+                applyTplRowHeight(mws, mAoa.length);
+                X.utils.book_append_sheet(wb, mws, getBatchLabel(m));
+            }
+            ExcelExport.saveWorkbook(wb, ExcelExport.makeFileName(term, '超市台账', '导入模板（分工作表）'));
+            return;
+        }
+
+        // 综合：单工作表（全部批次列），纯空白模板（只有表头 + 30 行空行，不带任何已有数据）
+        var headers = buildImportHeaders();
+
+        var rows = [];
+        for (var ri = 0; ri < 30; ri++) rows.push(new Array(headers.length).fill(''));
+
+        var titleRow = [[ExcelExport.buildExportTitle(term, '超市台账')]];
+        var aoa = titleRow.concat([headers], rows);
+        var ws = X.utils.aoa_to_sheet(aoa);
+        ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }];
+        ws['!cols'] = exportCols(headers);
+        ExcelExport.applyStandardSheetStyle(ws, headers.length, aoa.length, { hasFooter: false });
+        applyTplRowHeight(ws, aoa.length);
+
+        X.utils.book_append_sheet(wb, ws, '超市台账导入模板');
+        ExcelExport.saveWorkbook(wb, ExcelExport.makeFileName(term, '超市台账', '导入模板'));
+    }
+
+    // ========== Excel 导入（解析 → 匹配商品 → 预览 → 确认落库） ==========
+    var importPlan = null;
+
+    /** 数量/金额单元格容错解析：null=留空跳过；{error,text}=无法识别/非法（负数按非法处理）；数字=有效 */
+    function parseNumCell(v, isMoney) {
+        if (v === null || v === undefined || v === '') return null;
+        if (typeof v === 'number') {
+            if (isNaN(v)) return { error: true, text: String(v) };
+            if (v < 0) return { error: true, text: String(v) + '（不允许负数）' };
+            return Math.max(0, isMoney ? (Math.round(v * 100) / 100) : Math.round(v));
+        }
+        var t = String(v).trim();
+        if (!t) return null;
+        var n = parseFloat(t.replace(/[^\d.-]/g, ''));
+        if (isNaN(n)) return { error: true, text: t };
+        if (n < 0) return { error: true, text: t + '（不允许负数）' };
+        return Math.max(0, isMoney ? (Math.round(n * 100) / 100) : Math.round(n));
+    }
+
+    $('#slImportFile').on('change', function (e) {
+        var file = e.target.files[0];
+        if (!file) return;
+        var headerMap = {
+            '商品编号': 'code', '编号': 'code',
+            '商品名称': 'name', '名称': 'name', '品名': 'name',
+            '上学期库存': 'prevStock', '上学期结余': 'prevStock',
+            '上月库存': 'carryStock',
+            '销售数量': 'saleQty',
+            '剩余数量': 'countedRemaining', '盘点数量': 'countedRemaining', '实存数量': 'countedRemaining',
+            '本月剩余': 'countedRemaining',
+            '销售单价': 'salePrice', '单价': 'salePrice',
+            '过期数量': 'expiredQty',
+            '损坏数量': 'damagedQty',
+            '备注': 'remark'
+        };
+        var batchCount = getBatchCount();
+        for (var m = 1; m <= batchCount; m++) {
+            headerMap[getBatchLabel(m)] = 'b' + m;                 // 新模板表头：9月、10月…（与系统表格一致）
+            // 旧版中文数字模板兼容：第一次进货数量 / 第二次进货数量 / …（旧版 getBatchLabel 返回 一、二、三…）
+            var cn = (m >= 1 && m <= CN_NUM.length) ? CN_NUM[m - 1] : String(m);
+            headerMap[cn] = 'b' + m;                                // 旧版单字表头：一、二、三…
+            headerMap['第' + cn + '次进货数量'] = 'b' + m;
+            headerMap['第' + m + '次进货数量'] = 'b' + m;
+            headerMap['第' + cn + '次'] = 'b' + m;
+            if (m >= 2) headerMap[getPrevStockLabel(m)] = 'carryStock'; // 分月表的「9月份库存」「10月份库存」…
+        }
+        // 表头容错：兼容空格/全半角括号/冒号差异（如「第1次进货数量 (件)」）
+        Object.keys(headerMap).forEach(function (k) {
+            var norm = k.replace(/\s|\u3000|（|）|\(|\)|：|:/g, '');
+            if (!headerMap[norm]) headerMap[norm] = headerMap[k];
+        });
+
+        ExcelExport.importExcel(file, function (err, rows) {
+            if (err) { SJ.Utils.alert('导入失败：' + err, 'error'); return; }
+            if (!rows || rows.length === 0) { SJ.Utils.alert('未解析到有效数据，请使用系统模板', 'warning'); return; }
+            // 表尾汇总区的「进货单总金额（9月）」这类行没有表头列，通用解析器会丢掉标签；
+            // 这里再读一次原始工作表，把逐月进货金额捞出来（没有就传空对象，不影响其它导入）
+            readMonthCostFromFile(file, function (costMap) {
+                buildImportPlan(rows, costMap);
+            });
+        }, headerMap);
+    });
+
+    /** 从导出文件的表尾汇总区读「进货单总金额（9月）」这类行 → {标签: 金额} */
+    function readMonthCostFromFile(file, cb) {
+        try {
+            if (!window.XLSX) { cb({}); return; }
+            var reader = new FileReader();
+            reader.onload = function (e) {
+                var out = {};
+                try {
+                    var wb = window.XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+                    wb.SheetNames.forEach(function (sn) {
+                        var aoa = window.XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, blankrows: false });
+                        aoa.forEach(function (row) {
+                            if (!row) return;
+                            for (var c = 0; c < row.length; c++) {
+                                var t = String(row[c] == null ? '' : row[c]).trim();
+                                var mm = t.match(/^进货单总金额[（(](.+?)[)）]$/);
+                                if (!mm) continue;
+                                for (var k = c + 1; k < row.length; k++) {
+                                    var raw = row[k];
+                                    if (raw === '' || raw === null || raw === undefined) continue;
+                                    var n = parseFloat(String(raw).replace(/[^\d.-]/g, ''));
+                                    if (!isNaN(n)) { out[mm[1].trim()] = n; break; }
+                                }
+                                break;
+                            }
+                        });
+                    });
+                } catch (err2) { out = {}; }
+                cb(out);
+            };
+            reader.onerror = function () { cb({}); };
+            reader.readAsArrayBuffer(file);
+        } catch (err) { cb({}); }
+    }
+
+    function buildImportPlan(rows, costFromFile) {
+        var batchCount = getBatchCount();
+        var cur = getCurrentData() || [];
+        // 深拷贝当前数据作为落库目标（预览阶段不改动现有数据，确认才保存）
+        var newList = cur.map(function (it) { return $.extend(true, {}, it); });
+
+        // 表尾汇总区的「进货单总金额（9月）」→ 写回 manualCostByMonth
+        var monthCostIn = {}, monthCostNames = [];
+        (function collectMonthCost() {
+            var labelToM = {};
+            for (var mm = 1; mm <= batchCount; mm++) labelToM[getBatchLabel(mm)] = mm;
+            Object.keys(costFromFile || {}).forEach(function (lab) {
+                var mi = labelToM[lab] || (/^\d+$/.test(lab) ? parseInt(lab, 10) : 0);
+                if (!mi || mi < 1 || mi > batchCount) return;
+                var v = costFromFile[lab];
+                if (typeof v !== 'number' || isNaN(v) || v < 0) return;
+                monthCostIn[mi] = Math.round(v * 100) / 100;
+                monthCostNames.push(lab + ' ' + fmtMoney(monthCostIn[mi]) + ' 元');
+            });
+        })();
+
+        // 系统内历史同名重复：先合并成一条，再参与导入匹配
+        // （否则按名称只命中第一条，第二条永远不更新也不消失，库存会被算两份）
+        var mergeLog = [];
+        (function mergeSystemDuplicates() {
+            var groups = {}, order = [];
+            newList.forEach(function (it) {
+                var k = $.trim(String(it.name || ''));
+                if (!k) return;
+                if (!groups[k]) { groups[k] = []; order.push(k); }
+                groups[k].push(it);
+            });
+            var dropIds = {};
+            order.forEach(function (k) {
+                var arr = groups[k];
+                if (arr.length < 2) return;
+                // 以最早录入的那条为基准（保留它的编号）
+                var byTime = arr.slice().sort(function (a, b) { return (a.updatedAt || 0) - (b.updatedAt || 0); });
+                var base = byTime[0];
+                var steps = [];
+                byTime.slice(1).forEach(function (o) {
+                    if (o.prevStock) {
+                        steps.push('上学期库存 ' + (base.prevStock || 0) + '+' + o.prevStock + '=' + ((base.prevStock || 0) + o.prevStock));
+                        base.prevStock = (base.prevStock || 0) + o.prevStock;
+                    }
+                    var om = o.purchase || {};
+                    Object.keys(om).forEach(function (mk) {
+                        var oq = (om[mk] || {}).qty || 0;
+                        if (!oq) return;
+                        base.purchase = base.purchase || {};
+                        var bq = (base.purchase[mk] || {}).qty || 0;
+                        steps.push(getBatchLabel(parseInt(mk, 10)) + '进货 ' + bq + '+' + oq + '=' + (bq + oq));
+                        base.purchase[mk] = { qty: bq + oq };
+                    });
+                    ['saleQty', 'expiredQty', 'damagedQty'].forEach(function (fk) {
+                        var label = fk === 'saleQty' ? '销售数量' : (fk === 'expiredQty' ? '过期数量' : '损坏数量');
+                        if (o[fk]) {
+                            steps.push(label + ' ' + (base[fk] || 0) + '+' + o[fk] + '=' + ((base[fk] || 0) + o[fk]));
+                            base[fk] = (base[fk] || 0) + o[fk];
+                        }
+                    });
+                    ['expiredAmount', 'damagedAmount', 'manualPurchaseCost'].forEach(function (fk) {
+                        if (o[fk]) base[fk] = (base[fk] || 0) + o[fk];
+                    });
+                    // 按月数据：数量相加，盘点取较新的
+                    var oms = o.months || {};
+                    Object.keys(oms).forEach(function (mk) {
+                        var src = oms[mk] || {};
+                        base.months = base.months || {};
+                        var dst = base.months[mk] || (base.months[mk] = {});
+                        ['sale', 'expired', 'damaged', 'carry'].forEach(function (fk) {
+                            if (src[fk]) dst[fk] = (dst[fk] || 0) + src[fk];
+                        });
+                        if (src.counted !== undefined) dst.counted = src.counted;
+                    });
+                    // 盘点剩余是"某时点数"，不能相加：以较新的为准
+                    if (o.countedRemaining !== undefined) {
+                        if (base.countedRemaining !== undefined && base.countedRemaining !== o.countedRemaining) {
+                            steps.push('盘点剩余 ' + base.countedRemaining + ' 与 ' + o.countedRemaining + ' 不一致，取较新的 ' + o.countedRemaining);
+                        }
+                        base.countedRemaining = o.countedRemaining;
+                    }
+                    if (o.salePrice) base.salePrice = o.salePrice;
+                    if (o.remark && String(o.remark) !== String(base.remark || '')) {
+                        base.remark = base.remark ? (base.remark + ' / ' + o.remark) : o.remark;
+                    }
+                    dropIds[String(o.id)] = true;
+                });
+                base.updatedAt = Math.max.apply(null, arr.map(function (x) { return x.updatedAt || 0; }));
+                mergeLog.push({
+                    name: k,
+                    codes: arr.map(function (x) { return x.code || '—'; }).join('、'),
+                    kept: base.code || '—',
+                    steps: steps.length ? steps : ['重复行没有数量，合并后只保留一条档案']
+                });
+            });
+            if (Object.keys(dropIds).length) {
+                newList = newList.filter(function (it) { return !dropIds[String(it.id)]; });
+            }
+        })();
+
+        var byName = {};
+        newList.forEach(function (it) {
+            var k = $.trim(String(it.name || ''));
+            if (k && !byName[k]) byName[k] = it;
+        });
+
+        var plan = { rowCnt: rows.length, addCnt: 0, updateCnt: 0, cellCnt: 0, noNameCnt: 0, noNameRows: [], badCells: [], errors: [], warns: [], emptyNewNames: [], detail: [], newList: newList, mergeLog: mergeLog,
+            monthCost: monthCostIn, monthCostNames: monthCostNames };
+
+        // 「已有分月进销存数据 → 销售的/剩余不导入」按商品聚合，预览里只出一条汇总，不再逐商品刷屏
+        var monthlySkipSet = {}, monthlySkipOrder = [];
+        function noteMonthlySkipped(nm) {
+            if (monthlySkipSet[nm]) return;
+            monthlySkipSet[nm] = 1; monthlySkipOrder.push(nm);
+        }
+        plan.monthlySkipNames = monthlySkipOrder;
+
+        // 文件内商品名称查重：同一工作表内同名只取第一行，其余跳过并提示
+        // （分工作表模板中同一商品出现在不同 sheet 是正常的：每个 sheet 填一个月份，不算重复）
+        // 说明：系统库里若存在同名重复档案，导出后文件里就会出现两行同名，回导时不该被卡死
+        var seenNameRow = {}, dupRowIdx = {};
+        rows.forEach(function (row, i) {
+            var nm = $.trim(String(row.name || ''));
+            if (!nm || nm === '合计' || nm === '小计') return;
+            var key = (row.__sheet || '') + '|' + nm;
+            var loc = (row.__sheet ? '「' + row.__sheet + '」' : '') + '第' + (row.__rowNum || '?') + '行';
+            if (seenNameRow[key] !== undefined) {
+                dupRowIdx[i] = true;
+                plan.warns.push('「' + nm + '」在 ' + seenNameRow[key] + ' 和 ' + loc + ' 同名重复，本次只取第一行，重复行已跳过');
+            } else {
+                seenNameRow[key] = loc;
+            }
+        });
+
+        rows.forEach(function (row, rowIdx) {
+            if (dupRowIdx[rowIdx]) return;   // 文件内同名重复行：已提示，跳过
+            var name = $.trim(String(row.name || ''));
+            // 跳过合计与导出文件底部的汇总行（防止回导时统计行被误当商品）
+            if (name === '合计' || name === '小计') return;  // 共用解析器通常已跳过，这里兜底
+            if (/^(商品种类|库存总数量|销售总数量|销售总金额|剩余库存|库存估值|进货单总金额|过期成本损失|损坏成本损失|过期损失金额|损坏损失金额|总盈利|部门主管签字|核实人员签字|榮玲康胶队中小学|超市$|日期)/.test(name)) return;
+
+            // ① 解析各可写字段（留空=不改）
+            var f = {};
+            var hasAny = false;
+            function putP(key, label, v, isMoney) {
+                var p = parseNumCell(v, isMoney);
+                if (p === null) return;
+                if (p.error) {
+                    // 没有商品名称的行（导出文件底部的签字/统计行）不当作单元格错误，避免回导被卡死
+                    if (!name) return;
+                    var loc = (row.__sheet ? '「' + row.__sheet + '」' : '') + '第' + (row.__rowNum || (rowIdx + 1)) + '行';
+                    plan.badCells.push(loc + ' ' + (name || '未命名') + ' ' + label + '："'+p.text+'"');
+                    return;
+                }
+                f[key] = p;
+                hasAny = true;
+            }
+            putP('prevStock', '上学期库存', row.prevStock);
+            putP('carryStock', '上月库存', row.carryStock);
+            for (var m = 1; m <= batchCount; m++) putP('b' + m, getBatchLabel(m) + '进货', row['b' + m]);
+            putP('saleQty', '销售数量', row.saleQty);
+            putP('countedRemaining', '剩余数量(盘点)', row.countedRemaining);
+            putP('salePrice', '销售单价', row.salePrice, true);
+            putP('expiredQty', '过期数量', row.expiredQty);
+            putP('damagedQty', '损坏数量', row.damagedQty);
+            if (row.remark !== undefined && row.remark !== null && $.trim(String(row.remark)) !== '') {
+                f.remark = $.trim(String(row.remark));
+                hasAny = true;
+            }
+
+            // 分工作表回填：sheet 名里含「N月」即识别为对应批次（如「10月」「10月进货」「2026年10月台账」都可）
+            var sheetMonth = 0;
+            if (row.__sheet) {
+                var mm = String(row.__sheet).match(/(\d{1,2})\s*月/);
+                if (mm) {
+                    var want = mm[1] + '月';
+                    for (var sm = 1; sm <= batchCount; sm++) {
+                        if (getBatchLabel(sm) === want) { sheetMonth = sm; break; }
+                    }
+                }
+            }
+            if (sheetMonth > 0 && (f.saleQty !== undefined || f.expiredQty !== undefined || f.damagedQty !== undefined || f.countedRemaining !== undefined || f.carryStock !== undefined)) {
+                f.monthly = {};
+                if (f.saleQty !== undefined) { f.monthly.sale = f.saleQty; delete f.saleQty; }
+                if (f.expiredQty !== undefined) { f.monthly.expired = f.expiredQty; delete f.expiredQty; }
+                if (f.damagedQty !== undefined) { f.monthly.damaged = f.damagedQty; delete f.damagedQty; }
+                if (f.countedRemaining !== undefined) { f.monthly.counted = f.countedRemaining; delete f.countedRemaining; }
+                if (f.carryStock !== undefined) { f.monthly.carry = f.carryStock; delete f.carryStock; }
+            } else if (sheetMonth === 0) {
+                delete f.carryStock; // 综合表里的上月库存无意义，忽略
+            }
+
+            if (!name) {
+                if (hasAny) {
+                    plan.noNameCnt++;
+                    // 只记行号，预览里不再逐行列字段（导出文件底部的统计/签字行都会落到这里）
+                    plan.noNameRows.push((row.__sheet ? '「' + row.__sheet + '」' : '') + '第' + (row.__rowNum || (rowIdx + 1)) + '行');
+                }
+                return;
+            }
+
+            // ①.5 严格逻辑校验：盘点数量不能超过应有库存；销售+损耗不能超过总库存（按导入后的合并值算）
+            var exist = byName[name];
+            var beforeRem = exist ? calcRemainingQtyFinal(exist) : null;  // 导入前的有效剩余（用于识别模板预填的账面数原样带回）
+            var mPrev = (f.prevStock !== undefined) ? f.prevStock : (exist ? (exist.prevStock || 0) : 0);
+            var mIn = mPrev, mOut = 0;
+            for (var mv = 1; mv <= batchCount; mv++) {
+                if (f['b' + mv] !== undefined) mIn += f['b' + mv];
+                else if (exist && exist.purchase && exist.purchase[mv]) mIn += (exist.purchase[mv].qty || 0);
+            }
+            var mSale = (f.saleQty !== undefined) ? f.saleQty : (exist ? (exist.saleQty || 0) : 0);
+            var mExp = (f.expiredQty !== undefined) ? f.expiredQty : (exist ? (exist.expiredQty || 0) : 0);
+            var mDmg = (f.damagedQty !== undefined) ? f.damagedQty : (exist ? (exist.damagedQty || 0) : 0);
+            mOut = mSale + mExp + mDmg;
+            // 仅当本行实际改动了进销存字段（或新商品）时才校验，避免历史遗留数据挡住无关字段的导入
+            var touchedStock = (f.prevStock !== undefined) || (f.saleQty !== undefined) || (f.expiredQty !== undefined) || (f.damagedQty !== undefined) || !exist;
+            if (!touchedStock) {
+                for (var mt = 1; mt <= batchCount; mt++) { if (f['b' + mt] !== undefined) { touchedStock = true; break; } }
+            }
+            // 已有分月进销存数据的商品：综合模板里的销售/剩余本来就不导入，不做矛盾校验（否则天天误报）
+            var existMonthly = !!(exist && hasMonthlyFlow(exist));
+            if (touchedStock && !existMonthly && mOut > mIn) {
+                plan.errors.push('「' + name + '」销售+过期+损坏共 ' + mOut + ' 件，超过总库存 ' + mIn + ' 件（数据矛盾，请核对）');
+            }
+            if (!existMonthly && f.countedRemaining !== undefined && f.countedRemaining > mIn &&
+                (!exist || f.countedRemaining !== calcRemainingQtyFinal(exist))) {
+                plan.errors.push('「' + name + '」盘点剩余数量 ' + f.countedRemaining + ' 件，超过总库存 ' + mIn + ' 件（实存不可能多于进货总量，请核对）');
+            }
+            var mPrice = (f.salePrice !== undefined) ? f.salePrice : (exist ? (exist.salePrice || 0) : 0);
+            if ((f.saleQty !== undefined || f.salePrice !== undefined || !exist) && mSale > 0 && mPrice <= 0) {
+                plan.warns.push('「' + name + '」有销售数量 ' + mSale + ' 件但销售单价为 0，销售金额将按 0 计');
+            }
+            if (f.monthly && (f.monthly.sale || 0) > 0 && mPrice <= 0) {
+                plan.warns.push('「' + name + '」' + getBatchLabel(sheetMonth) + '销售数量 ' + f.monthly.sale + ' 件但销售单价为 0，当月销售金额将按 0 计');
+            }
+
+            // ② 按名称匹配：已有 → 更新（仅改文件里填了且有变化的格子）；没有 → 新增建档
+            var target = byName[name];
+            if (target) {
+                var changes = [];
+                if (f.prevStock !== undefined && (target.prevStock || 0) !== f.prevStock) {
+                    changes.push('上学期库存 ' + (target.prevStock || 0) + '→' + f.prevStock);
+                    target.prevStock = f.prevStock;
+                    target.prevStockSynced = false;   // 模板里手工填的结存 → 不算系统同步，页面仍可改
+                    delete target.prevStockFrom;
+                }
+                for (var m2 = 1; m2 <= batchCount; m2++) {
+                    if (f['b' + m2] === undefined) continue;
+                    target.purchase = target.purchase || {};
+                    var oldQ = (target.purchase[m2] || {}).qty || 0;
+                    if (oldQ !== f['b' + m2]) {
+                        changes.push(getBatchLabel(m2) + '进货 ' + oldQ + '→' + f['b' + m2]);
+                        if (f['b' + m2] > 0) target.purchase[m2] = { qty: f['b' + m2] };
+                        else delete target.purchase[m2];
+                    }
+                }
+                if (f.salePrice !== undefined && (target.salePrice || 0) !== f.salePrice) {
+                    changes.push('销售单价 ' + fmtMoney(target.salePrice || 0) + '→' + fmtMoney(f.salePrice));
+                    target.salePrice = f.salePrice;
+                    // 单价变了 → 过期/损坏金额按新单价重算（与备注弹窗口径一致）
+                    if ((target.expiredQty || 0) > 0) target.expiredAmount = Math.round(target.expiredQty * f.salePrice * 100) / 100;
+                    if ((target.damagedQty || 0) > 0) target.damagedAmount = Math.round(target.damagedQty * f.salePrice * 100) / 100;
+                }
+                if (f.saleQty !== undefined && (target.saleQty || 0) !== f.saleQty) {
+                    if (hasMonthlyFlow(target)) {
+                        noteMonthlySkipped(name);
+                    }
+                    changes.push('销售数量 ' + (target.saleQty || 0) + '→' + f.saleQty);
+                    target.saleQty = f.saleQty;
+                }
+                // 剩余数量（盘点实存）：分月商品不导入（剩余=末月结转）；模板预填的账面数原样带回视为未修改；
+                // 其余与导入后自动算一致 → 不落盘（保持自动），不同 → 记为盘点覆盖值
+                if (f.countedRemaining !== undefined) {
+                    if (hasMonthlyFlow(target)) {
+                        noteMonthlySkipped(name);
+                    } else if (beforeRem !== null && f.countedRemaining === beforeRem) {
+                        // 模板预填的账面数原样带回 → 视为未修改，避免把旧值误存为盘点覆盖
+                    } else {
+                        var oldRem = calcRemainingQtyFinal(target);
+                        if (oldRem !== f.countedRemaining) {
+                            changes.push('剩余数量(盘点) ' + oldRem + '→' + f.countedRemaining);
+                            if (f.countedRemaining === calcRemainingQtyAuto(target)) delete target.countedRemaining;
+                            else target.countedRemaining = f.countedRemaining;
+                        }
+                    }
+                }
+                if (f.expiredQty !== undefined && (target.expiredQty || 0) !== f.expiredQty) {
+                    changes.push('过期数量 ' + (target.expiredQty || 0) + '→' + f.expiredQty);
+                    target.expiredQty = f.expiredQty;
+                    target.expiredAmount = Math.round(f.expiredQty * (target.salePrice || 0) * 100) / 100;
+                }
+                if (f.damagedQty !== undefined && (target.damagedQty || 0) !== f.damagedQty) {
+                    changes.push('损坏数量 ' + (target.damagedQty || 0) + '→' + f.damagedQty);
+                    target.damagedQty = f.damagedQty;
+                    target.damagedAmount = Math.round(f.damagedQty * (target.salePrice || 0) * 100) / 100;
+                }
+                // 按月数据（分工作表回填）：写入 item.months[该月]
+                if (f.monthly) {
+                    target.months = target.months || {};
+                    var mEntry = Object.assign({}, target.months[sheetMonth] || {});
+                    var mLabels = { sale: '销售数量', expired: '过期数量', damaged: '损坏数量', counted: '剩余数量（盘点）', carry: '上月库存' };
+                    ['sale', 'expired', 'damaged', 'counted', 'carry'].forEach(function (mk) {
+                        if (f.monthly[mk] === undefined) return;
+                        if ((mEntry[mk] || 0) !== f.monthly[mk]) {
+                            changes.push(getBatchLabel(sheetMonth) + mLabels[mk] + ' ' + (mEntry[mk] || 0) + '→' + f.monthly[mk]);
+                            mEntry[mk] = f.monthly[mk];
+                        }
+                    });
+                    target.months[sheetMonth] = mEntry;
+                }
+                if (f.remark !== undefined && (target.remark || '') !== f.remark) {
+                    changes.push('备注更新');
+                    target.remark = f.remark;
+                }
+                if (changes.length) {
+                    target.updatedAt = Date.now();
+                    plan.updateCnt++;
+                    plan.cellCnt += changes.length;
+                    plan.detail.push({ type: '更新', name: name, desc: changes.join('；') });
+                }
+            } else {
+                var termNow = SJ.Utils.getCurrentTerm();
+                var item = {
+                    id: SJ.Utils.genId ? SJ.Utils.genId() : ('sl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)),
+                    term: termNow,
+                    name: name,
+                    prevStock: f.prevStock || 0,
+                    prevStockSynced: false,          // 模板里手工填的结存 → 不算系统同步
+                    costPrice: 0,
+                    purchase: {},
+                    saleQty: f.saleQty || 0,
+                    salePrice: f.salePrice || 0,
+                    expiredQty: f.expiredQty || 0,
+                    expiredAmount: Math.round((f.expiredQty || 0) * (f.salePrice || 0) * 100) / 100,
+                    damagedQty: f.damagedQty || 0,
+                    damagedAmount: Math.round((f.damagedQty || 0) * (f.salePrice || 0) * 100) / 100,
+                    remark: f.remark || '',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                };
+                for (var m3 = 1; m3 <= batchCount; m3++) {
+                    if (f['b' + m3] > 0) item.purchase[m3] = { qty: f['b' + m3] };
+                }
+                // 新商品的按月数据（分工作表回填）
+                if (f.monthly) {
+                    item.months = {};
+                    item.months[sheetMonth] = {
+                        sale: f.monthly.sale || 0,
+                        expired: f.monthly.expired || 0,
+                        damaged: f.monthly.damaged || 0
+                    };
+                    if (f.monthly.counted !== undefined) item.months[sheetMonth].counted = f.monthly.counted;
+                    if (f.monthly.carry !== undefined) item.months[sheetMonth].carry = f.monthly.carry;
+                }
+                // 新商品的盘点数量：与自动算的不一致才落盘（否则保持自动计算）
+                if (f.countedRemaining !== undefined && f.countedRemaining !== calcRemainingQtyAuto(item)) {
+                    item.countedRemaining = f.countedRemaining;
+                }
+                var desc = [];
+                if (item.prevStock) desc.push('上学期库存 ' + item.prevStock);
+                for (var m4 = 1; m4 <= batchCount; m4++) {
+                    if (item.purchase[m4]) desc.push(getBatchLabel(m4) + '进货 ' + item.purchase[m4].qty);
+                }
+                if (item.saleQty) desc.push('销售数量 ' + item.saleQty);
+                if (item.countedRemaining !== undefined) desc.push('剩余数量(盘点) ' + item.countedRemaining);
+                if (item.salePrice) desc.push('销售单价 ' + fmtMoney(item.salePrice));
+                if (item.expiredQty) desc.push('过期 ' + item.expiredQty + '件');
+                if (item.damagedQty) desc.push('损坏 ' + item.damagedQty + '件');
+                if (item.remark) desc.push('有备注');
+                newList.push(item);
+                byName[name] = item;
+                plan.addCnt++;
+                if (!hasAny) plan.emptyNewNames.push(name);
+                plan.detail.push({ type: '新增', name: name, desc: desc.length ? desc.join('；') : '仅建档（未填数据）' });
+            }
+        });
+
+        showImportPreview(plan);
+    }
+
+    /** 渲染导入预览弹窗 */
+    function showImportPreview(plan) {
+        // 严重问题：数据矛盾 / 重复行 / 缺少必填商品名称 / 数值无法识别 → 禁止导入，必须修正文件后重新导入
+        var errs = plan.errors.slice();
+        plan.badCells.forEach(function (b) { errs.push(b); });
+        plan.errors = errs;
+        // 「缺少商品名称」不提示也不拦截：导出文件底部的统计行/签字行/落款必然无名称，
+        // 回导时静默跳过即可（它们不是商品，用户看到提示只会误以为文件有问题）
+        var noNameWarn = '';
+        if (plan.addCnt + plan.updateCnt === 0 && errs.length === 0 && !(plan.mergeLog && plan.mergeLog.length) &&
+            !(plan.monthCost && Object.keys(plan.monthCost).length)) {
+            var msg;
+            if (plan.badCells.length) {
+                msg = '没有可导入的变更：' + plan.badCells.length + ' 个单元格无法识别被跳过，其余内容与系统一致';
+            } else {
+                msg = '没有可导入的变更：文件内容与系统当前数据一致，无新增、无修改';
+            }
+            SJ.Utils.alert(msg, 'info');
+            return;
+        }
+        importPlan = plan;
+        $('#sl-imp-summary').html('共解析 <b>' + plan.rowCnt + '</b> 行：' +
+            '<b style="color:var(--ds-ok);">新增 ' + plan.addCnt + '</b> 个商品，' +
+            '<b style="color:var(--ds-accent);">更新 ' + plan.updateCnt + '</b> 个商品（共 ' + plan.cellCnt + ' 处修改）' +
+            ((plan.mergeLog && plan.mergeLog.length) ? '，<b style="color:var(--ds-warn);">合并同名 ' + plan.mergeLog.length + ' 组</b>' : '') +
+            '——导入前系统共 <b>' + (plan.newList.length - plan.addCnt) + '</b> 个商品');
+        // 严重问题：红色块展示并禁用「确认导入」，必须改正 Excel 后重新导入
+        var errsHtml = [];
+        if (errs.length) errsHtml.push('<b>发现 ' + errs.length + ' 处严重问题，已阻止导入：</b><br>' + SJ.Utils.escape(errs.slice(0, 50).join('\n')).replace(/\n/g, '<br>') + (errs.length > 50 ? '<br>… 共 ' + errs.length + ' 处问题' : ''));
+        if (plan.addCnt + plan.updateCnt === 0 && errs.length) errsHtml.push('本次文件没有任何可导入的变更');
+        $('#sl-imp-error').html(errsHtml.length
+            ? '<div style="background:color-mix(in srgb,var(--ds-danger) 14%,var(--ds-bg-elev-1));border-left:3px solid var(--ds-danger);padding:6px 10px;border-radius:3px;color:var(--ds-danger);">' + errsHtml.join('<br>') + '</div>'
+            : '');
+        $('#sl-imp-ok').prop('disabled', errs.length > 0)
+            .css({ opacity: errs.length > 0 ? 0.5 : 1, cursor: errs.length > 0 ? 'not-allowed' : 'pointer' })
+            .attr('title', errs.length ? '文件有错误，请先修正后重新导入' : '');
+        var warns = [];
+        // 无名称行（统计/签字/落款）静默跳过，不进提示区
+        // 「进货单金额」工作表：识别到的逐月金额，落库到该月的盈利减项
+        if (plan.monthCost && Object.keys(plan.monthCost).length) {
+            warns.push('<b>已识别「进货单金额」</b>：' + SJ.Utils.escape((plan.monthCostNames || []).join('、')) +
+                '，确认后写入对应月份（按月视图盈利行的「进货单总金额合计」会变成这个数）');
+        }
+        // 分月商品「销售/剩余不导入」：一条汇总，不再逐商品刷屏
+        if (plan.monthlySkipNames && plan.monthlySkipNames.length) {
+            var mn2 = plan.monthlySkipNames;
+            var mnTxt = mn2.slice(0, 6).join('、') + (mn2.length > 6 ? ' 等' : '');
+            warns.push('<b>' + mn2.length + ' 个商品已有分月进销存数据</b>：综合模板里的「销售数量/剩余数量」不导入（' + SJ.Utils.escape(mnTxt) + '），这两项请到对应月份工作表里改');
+        }
+        // 系统内历史同名重复已合并：只列商品名与编号，算式收进明细表的「合并」行
+        if (plan.mergeLog && plan.mergeLog.length) {
+            var mh = plan.mergeLog.map(function (g) {
+                return '· 「' + SJ.Utils.escape(g.name) + '」' + SJ.Utils.escape(g.codes) + ' → 保留 ' + SJ.Utils.escape(g.kept);
+            });
+            warns.push('<b>系统内检测到 ' + plan.mergeLog.length + ' 组同名商品，已合并为一条（确认导入后重复行删除）：</b><br>' + mh.join('<br>'));
+        }
+        if (plan.emptyNewNames.length) warns.push('以下 ' + plan.emptyNewNames.length + ' 个商品只填了名称、未填任何数量/单价，将按「空档案」导入（库存与数量均为 0）：<br>' + plan.emptyNewNames.join('、'));
+        // 其余零散提示：同一类文案合并成一行，最多展示 12 条
+        if (plan.warns.length) {
+            var seenW = {}, uniqW = [];
+            plan.warns.forEach(function (w) { if (!seenW[w]) { seenW[w] = 1; uniqW.push(w); } });
+            warns.push(uniqW.slice(0, 10).join('<br>') + (uniqW.length > 10 ? '<br>…另有 ' + (uniqW.length - 10) + ' 条同类提示' : ''));
+        }
+        $('#sl-imp-warn').html(warns.length
+            ? '<div style="background:color-mix(in srgb,var(--ds-warn) 14%,var(--ds-bg-elev-1));border-left:3px solid var(--ds-warn);padding:6px 10px;border-radius:3px;color:var(--ds-warn);line-height:1.6;margin-bottom:8px;">' + warns.join('<br>') + '</div>'
+            : '');
+        var html = '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+            '<thead><tr>' +
+            '<th style="border-bottom:1px solid var(--ds-line);background:var(--ds-bg-elev-2);padding:5px 8px;width:var(--ds-col-w-44);">序号</th>' +
+            '<th style="border-bottom:1px solid var(--ds-line);background:var(--ds-bg-elev-2);padding:5px 8px;width:var(--ds-col-w-60);">类型</th>' +
+            '<th style="border-bottom:1px solid var(--ds-line);background:var(--ds-bg-elev-2);padding:5px 8px;width:var(--ds-col-w-130);text-align:left;">商品名称</th>' +
+            '<th style="border-bottom:1px solid var(--ds-line);background:var(--ds-bg-elev-2);padding:5px 8px;text-align:left;">变更内容</th>' +
+            '</tr></thead><tbody>';
+        plan.detail.forEach(function (d, i) {
+            html += '<tr>' +
+                '<td style="border-bottom:1px solid var(--ds-line);padding:5px 8px;text-align:center;">' + (i + 1) + '</td>' +
+                '<td style="border-bottom:1px solid var(--ds-line);padding:5px 8px;text-align:center;font-weight:700;color:' + (d.type === '新增' ? 'var(--ds-ok)' : 'var(--ds-accent)') + ';">' + d.type + '</td>' +
+                '<td style="border-bottom:1px solid var(--ds-line);padding:5px 8px;">' + SJ.Utils.escape(d.name) + '</td>' +
+                '<td style="border-bottom:1px solid var(--ds-line);padding:5px 8px;color:var(--ds-text-3);">' + SJ.Utils.escape(d.desc) + '</td>' +
+                '</tr>';
+        });
+        html += '</tbody></table>';
+        $('#sl-imp-detail').html(html);
+        new bootstrap.Modal($('#slImportModal')[0]).show();
+    }
+
+    // 确认导入：落库并重渲（一次性委托，不带 .slg 命名空间）
+    $(document).on('click', '#sl-imp-ok', function () {
+        if (!importPlan) return;
+        if (importPlan.errors && importPlan.errors.length) return;  // 兜底：存在严重问题时不允许导入
+        var p = importPlan;
+        importPlan = null;
+        setCurrentData(p.newList);
+        // 「进货单金额」工作表带回来的逐月金额 → 写回覆盖值（手工值优先，直接生效）
+        var _mcCnt = 0;
+        if (p.monthCost && Object.keys(p.monthCost).length) {
+            var _mcm = Object.assign({}, getOverride().manualCostByMonth || {});
+            Object.keys(p.monthCost).forEach(function (k) {
+                var mv = p.monthCost[k];
+                if (typeof mv === 'number' && !isNaN(mv) && mv >= 0) { _mcm[k] = Math.round(mv * 100) / 100; _mcCnt++; }
+            });
+            if (_mcCnt) setOverride({ manualCostByMonth: _mcm });
+        }
+        syncCarryToPrevTerm(true);
+        var modal = bootstrap.Modal.getInstance($('#slImportModal')[0]);
+        if (modal) modal.hide();
+        render();
+        SJ.Utils.alert('导入完成：新增 ' + p.addCnt + ' 个商品，更新 ' + p.updateCnt + ' 个商品（共 ' + p.cellCnt + ' 处修改）' +
+            ((p.mergeLog && p.mergeLog.length) ? '；同名重复已合并 ' + p.mergeLog.length + ' 组' : '') +
+            (_mcCnt ? '；进货单金额已写入 ' + _mcCnt + ' 个月' : ''), 'success');
+    });
+
+    // ========== 勾选 & 批量删除 / 清除（一次性委托，不带 .slg 命名空间，避免被 bindEvents 的重绑清理掉） ==========
+    $(document).on('change', '#sl-check-all', function () {
+        $('.sl-row-check').prop('checked', this.checked);
+        syncCheckAll();
+    });
+    $(document).on('change', '.sl-row-check', syncCheckAll);
+    $(document).on('click', '#sl-btn-batch-del', function () {
+        var ids = $('.sl-row-check:checked').map(function () { return String($(this).data('id')); }).get();
+        if (!ids.length) { SJ.Utils.alert('请勾选要删除的商品'); return; }
+        var idSet = {};
+        ids.forEach(function (id) { idSet[id] = 1; });
+        var names = getCurrentData().filter(function (it) { return idSet[String(it.id)]; })
+            .map(function (it) { return it.name || '未知'; });
+        var nameTip = names.length ? '（' + names.slice(0, 8).join('、') + (names.length > 8 ? ' 等' : '') + '）' : '';
+        SJ.Utils.confirm('确定删除选中的 ' + ids.length + ' 个商品吗？' + nameTip, function () {
+            var remaining = getCurrentData().filter(function (x) { return !idSet[String(x.id)]; });
+            setCurrentData(remaining);
+            clearCostOverridesIfEmpty(remaining);
+            render();
+            SJ.Utils.alert('已删除 ' + ids.length + ' 个商品');
+        });
+    });
+    /** 商品清空后同步清空进货单总金额覆盖值（综合 manualPurchaseCost + 分月 manualCostByMonth），避免旧数据的手工金额残留到新导入数据 */
+    function clearCostOverridesIfEmpty(list) {
+        if (list && list.length) return;
+        setOverride({ manualPurchaseCost: null, manualCostByMonth: {} });
+    }
+    /**
+     * 清除某学期后，连带撤销其后各学期的「系统结转行」。
+     * 为什么要连带：打开新学期时会按上学期期末剩余自动复制整行（prevStockSynced=true）。
+     * 只清上学期不动下学期，下学期那批结转行已经落盘，会一直挂着旧数字。
+     * 规则：纯结转空壳（没进货、没销量、没月份数据）→ 整行删除；
+     *       本学期自己录过数据的行 → 只把结转数量归零并解除只读，行保留。
+     * 逐学期往后传：前一期被改动，下一期由它结转来的行也一并处理。
+     */
+    function cascadeClearSyncedCarry(clearedTerm) {
+        var all = safeGet(TERM_KEY, {});
+        var terms = SJ.Utils.listTerms();
+        var idx = terms.indexOf(clearedTerm);
+        if (idx < 0) return { removed: 0, terms: 0 };
+        var dirty = {}; dirty[clearedTerm] = 1;
+        var removed = 0, touchedTerms = 0;
+        for (var i = idx + 1; i < terms.length; i++) {
+            var t = terms[i], prevT = terms[i - 1];
+            if (!dirty[prevT]) continue;
+            var list = all[t];
+            if (!list || !list.length) continue;
+            var keep = [], changed = false;
+            list.forEach(function (item) {
+                if (!item || !item.prevStockSynced) { keep.push(item); return; }
+                var own = (item.purchase && Object.keys(item.purchase).length) ||
+                          (item.months && Object.keys(item.months).length) ||
+                          (Number(item.saleQty) || 0) > 0 || (Number(item.salePrice) || 0) > 0;
+                if (!own) { removed++; changed = true; return; }   // 纯结转空壳：删
+                item.prevStock = 0;
+                item.prevStockSynced = false;
+                delete item.prevStockFrom;
+                changed = true;
+            });
+            if (changed) { all[t] = keep; dirty[t] = 1; touchedTerms++; }
+        }
+        if (touchedTerms) safeSet(TERM_KEY, all);
+        return { removed: removed, terms: touchedTerms };
+    }
+    $(document).on('click', '#sl-btn-clear', function () {
+        if (!getCurrentData().length) { SJ.Utils.alert('系统暂无数据，无需清除', 'warning'); return; }
+        SJ.Utils.confirm('确认清除本学期全部商品记录吗？\n此操作不可恢复！\n（后面学期由本学期结转过去的记录会一并撤销）', function () {
+            var cur = SJ.Utils.getCurrentTerm();
+            setCurrentData([]);
+            setOverride({ manualPurchaseCost: null, manualCostByMonth: {} });
+            var cas = cascadeClearSyncedCarry(cur);
+            render();
+            SJ.Utils.alert('已清除本学期商品记录' + (cas.removed ? '，并撤销后续学期结转行 ' + cas.removed + ' 条' : ''), 'success');
+        });
+    });
+
+    /** 页面就绪 */
+    SJ.onReady(function () {
+        if (!SJ.Auth.guard()) return;
+        render();
+    });
+
+})();
+</script>
+<script src="../assets/js/legacy-titlebar.js"></script>
+</body>
+</html>

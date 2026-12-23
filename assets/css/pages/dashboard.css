@@ -1,0 +1,47 @@
+/* 政教处工作台私有样式（使用主系统设计令牌） */
+.mg-dash{padding:4px 2px 12px}
+.mg-dash-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:18px}
+.mg-dash-head h2{margin:0;font-size:var(--ds-fs-2xl);font-weight:650;color:var(--ds-text)}
+.mg-dash-head p{margin:6px 0 0;font-size:var(--ds-fs-sm);color:var(--ds-text-3)}
+.mg-dash-title{margin:22px 0 12px;font-size:var(--ds-fs-lg);font-weight:600;color:var(--ds-text)}
+
+/* ===== 首页图片轮播（数据中心\学期\首页图片） ===== */
+.mg-banner{position:relative;height:clamp(320px,58vh,620px);margin:0 0 18px;border-radius:var(--ds-r-3);overflow:hidden;background:var(--ds-bg-elev-2);border:1px solid var(--ds-line);box-shadow:var(--ds-shadow-1);transition:height .42s cubic-bezier(.4,0,.2,1)}
+.mg-banner.is-empty{background:var(--ds-bg-elev-1);border-style:dashed;border-color:var(--ds-line-2);box-shadow:none}
+.mg-banner-track{position:absolute;inset:0}
+.mg-banner::after{content:'';position:absolute;left:0;right:0;bottom:0;height:70px;background:linear-gradient(to top,rgba(0,0,0,.36),rgba(0,0,0,0));pointer-events:none;z-index:2}
+.mg-banner.is-empty::after{display:none}
+.mg-banner-slide{position:absolute;inset:0;opacity:0;transition:opacity .6s ease;display:flex;align-items:center;justify-content:center}
+.mg-banner-slide.active{opacity:1}
+.mg-banner-slide img{width:100%;height:100%;object-fit:cover;display:block;user-select:none;-webkit-user-drag:none}
+.mg-banner-arrow{position:absolute;top:50%;transform:translateY(-50%);width:34px;height:34px;display:grid;place-items:center;border-radius:50%;border:1px solid rgba(0,0,0,.08);background:rgba(255,255,255,.88);color:#222;font-size:20px;line-height:1;cursor:pointer;z-index:4;opacity:.92;box-shadow:0 2px 8px rgba(0,0,0,.18);transition:opacity .18s,background .18s,color .18s}
+.mg-banner:hover .mg-banner-arrow{opacity:1}
+.mg-banner-arrow:hover{background:#fff;color:#000}
+.mg-banner-arrow.prev{left:12px}
+.mg-banner-arrow.next{right:12px}
+.mg-banner.is-empty .mg-banner-arrow{display:none}
+.mg-banner.is-empty .mg-banner-dots{display:none}
+.mg-banner-dots{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:9px;z-index:4;padding:5px 11px;border-radius:999px;background:rgba(0,0,0,.34);backdrop-filter:blur(4px)}
+.mg-banner-dot{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.6);cursor:pointer;transition:background .18s,width .18s}
+.mg-banner-dot.active{background:var(--ds-accent);width:20px;border-radius:999px}
+.mg-banner-empty{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;padding:18px 22px}
+.mg-banner.is-empty .mg-banner-empty{display:flex}
+.mg-banner-empty-t{font-size:var(--ds-fs-md);font-weight:600;color:var(--ds-text-2)}
+.mg-banner-empty-p{font-size:var(--ds-fs-xs);color:var(--ds-text-3);line-height:1.6;max-width:96%;word-break:break-all}
+.mg-banner-empty-a{display:flex;gap:8px;margin-top:4px}
+
+.mg-dash-stats{margin-bottom:4px}
+.mg-stat{height:100%;display:flex;align-items:center;gap:12px;padding:14px 16px;border:1px solid var(--ds-line);border-radius:var(--ds-r-3);background:var(--ds-bg-elev-1)}
+.mg-stat > i{font-size:22px;color:var(--ds-accent-text)}
+.mg-stat strong{display:block;font-size:var(--ds-fs-xl);line-height:1.1;color:var(--ds-text)}
+.mg-stat span{display:block;margin-top:4px;font-size:var(--ds-fs-xs);color:var(--ds-text-3)}
+.mg-stat strong.mg-val-pos{color:var(--ds-ok)}
+.mg-stat strong.mg-val-neg{color:var(--ds-danger)}
+.mg-module{height:100%;display:flex;align-items:flex-start;gap:14px;padding:18px;border:1px solid var(--ds-line);border-radius:var(--ds-r-3);background:var(--ds-bg-elev-1);text-decoration:none;color:inherit;transition:border-color .18s,transform .18s,box-shadow .18s}
+.mg-module:hover{border-color:var(--ds-accent);transform:translateY(-2px);box-shadow:var(--ds-shadow-2);text-decoration:none;color:inherit}
+.mg-module-icon{width:42px;height:42px;flex:0 0 auto;display:grid;place-items:center;border-radius:var(--ds-r-2);background:color-mix(in srgb,var(--ds-accent) 12%,transparent);color:var(--ds-accent-text);font-size:20px}
+.mg-module-text{display:grid;gap:6px;min-width:0}
+.mg-module-text strong{font-size:var(--ds-fs-md);font-weight:600;color:var(--ds-text)}
+.mg-module-text small{font-size:var(--ds-fs-xs);line-height:1.55;color:var(--ds-text-3)}
+.mg-module-arrow{margin-left:auto;color:var(--ds-text-3);font-size:14px}
+@media (max-width:768px){.mg-banner{height:180px}.mg-module-icon{width:36px;height:36px}}

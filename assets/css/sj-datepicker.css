@@ -1,0 +1,23 @@
+/* SJ Date Picker —— 皮肤跟随主题令牌（本文件由 layout.js 动态注入，故必须自身引用 --ds-*） */
+.sj-dp-wrap{position:relative;display:inline-block;width:100%;}
+.sj-dp-input{
+  width:100%;
+  height:34px;
+  padding:0 10px;
+  font-size:var(--ds-fs-sm,13px);
+  font-family:var(--ds-font,inherit);
+  border:1px solid var(--ds-line,#262d38);
+  border-radius:var(--ds-r-2,8px);
+  background:var(--ds-bg-elev-2,#1a1f29);
+  color:var(--ds-text,#e7ecf4);
+  transition:border-color .14s ease, box-shadow .14s ease, background .14s ease;
+}
+.sj-dp-input:hover{border-color:var(--ds-line-2,#333c4a);}
+.sj-dp-input:focus{
+  border-color:var(--ds-accent,#d8a24a);
+  outline:0;
+  background:var(--ds-bg-elev-1,#141821);
+  box-shadow:0 0 0 2px color-mix(in srgb, var(--ds-accent,#d8a24a) 32%, transparent);
+}
+.sj-dp-input.empty{color:var(--ds-text-3,#7d8a9e);}
+.sj-dp-input.sj-dp-sm{height:28px;padding:0 8px;font-size:var(--ds-fs-xs,12px);border-radius:var(--ds-r-1,4px);}

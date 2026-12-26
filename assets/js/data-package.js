@@ -200,15 +200,28 @@
         if (r && typeof r === 'object' && r.id !== undefined && r.id !== null && r.id !== '') return 'id:' + r.id;
         try { return 'j:' + JSON.stringify(r); } catch (e) { return 's:' + String(r); }
     }
+    /* 预览统计口径必须与 mergeArray 一致，否则界面显示「新增 N 条」而落库却是更新 */
     function diffArray(local, incoming) {
-        var cur = asArr(local), idx = {};
-        cur.forEach(function (r, i) { var k = keyOfRec(r); if (idx[k] === undefined) idx[k] = i; });
-        var add = 0, upd = 0, same = 0;
+        var cur = asArr(local), idx = {}, free = [];
+        cur.forEach(function (r, i) {
+            if (r && typeof r === 'object' && r.id != null) idx['id:' + r.id] = i;
+            else free.push(i);
+        });
+        var add = 0, upd = 0, same = 0, fp = 0;
         asArr(incoming).forEach(function (r) {
-            var k = keyOfRec(r);
-            if (idx[k] === undefined) { add++; return; }
-            if (JSON.stringify(cur[idx[k]]) === JSON.stringify(r)) same++;
-            else upd++;
+            if (r && typeof r === 'object' && r.id != null) {
+                var k = 'id:' + r.id;
+                if (idx[k] === undefined) { add++; return; }
+                if (JSON.stringify(cur[idx[k]]) === JSON.stringify(r)) same++; else upd++;
+                return;
+            }
+            var jk = 'j:' + JSON.stringify(r), hit = false;
+            for (var i = 0; i < free.length; i++) {
+                if ('j:' + JSON.stringify(cur[free[i]]) === jk) { hit = true; break; }
+            }
+            if (hit) { same++; return; }
+            if (fp < free.length) { upd++; fp++; return; }
+            add++;
         });
         return { add: add, upd: upd, same: same };
     }
@@ -230,15 +243,41 @@
         }
         return { add: 0, upd: 1, same: 0 };
     }
-    function mergeArray(local, incoming) {
-        var cur = clone(asArr(local)), idx = {};
-        cur.forEach(function (r, i) { if (r && r.id != null) idx['id:' + r.id] = i; });
+    function mergeArray(local, incoming, stat) {
+        var cur = clone(asArr(local)), idx = {}, free = [], used = {};
+        cur.forEach(function (r, i) {
+            if (r && typeof r === 'object' && r.id != null) idx['id:' + r.id] = i;
+            else free.push(i);              // 无 id 记录的可更新位置
+        });
+        var fp = 0;
         asArr(incoming).forEach(function (r) {
             if (!r) return;
-            var k = keyOfRec(r);
-            if (idx[k] !== undefined) cur[idx[k]] = clone(r);
-            else { cur.push(clone(r)); idx[k] = cur.length - 1; }
+            if (typeof r === 'object' && r.id != null) {
+                var k = 'id:' + r.id;
+                if (idx[k] !== undefined) { cur[idx[k]] = clone(r); used[idx[k]] = 1; }
+                else { cur.push(clone(r)); idx[k] = cur.length - 1; used[cur.length - 1] = 1; }
+                return;
+            }
+            /* 无 id 记录没有稳定业务键：内容完全一致则不动（一样的不变），
+               内容变了按位置替换（变动的更新）；原实现把变动当成新增追加，
+               本机 idx 又没索引无 id 记录，导致每导一次就多一条、只有覆盖导入才对。 */
+            var jk = 'j:' + JSON.stringify(r), hit = -1;
+            for (var i = 0; i < free.length; i++) {
+                if ('j:' + JSON.stringify(cur[free[i]]) === jk) { hit = free[i]; break; }
+            }
+            if (hit >= 0) { used[hit] = 1; return; }
+            if (fp < free.length) { cur[free[fp]] = clone(r); used[free[fp]] = 1; fp++; return; }
+            cur.push(clone(r)); free.push(cur.length - 1); used[cur.length - 1] = 1; fp++;
         });
+        /* 权威快照对齐：数据包是本部门业务的完整快照，包内没有的本机记录要同步清除，
+           与覆盖导入口径一致（上次「一样的不变、变动的更新」之外的另一半）。
+           包内该键为空数组时不动本机，避免把整学期台账误清空。 */
+        if (asArr(incoming).length) {
+            var out = [], removed = 0;
+            cur.forEach(function (r, i) { if (used[i]) out.push(r); else removed++; });
+            if (removed && stat) stat.removed = (stat.removed || 0) + removed;
+            return out;
+        }
         return cur;
     }
 
@@ -278,7 +317,8 @@
         }
         var overwrite = mode === 'overwrite';
         var raw = pkgData(pkg);
-        var res = { added: 0, updated: 0, same: 0, keys: 0, failed: [] };
+        var res = { added: 0, updated: 0, same: 0, keys: 0, failed: [], removed: 0 };
+        var stat = { removed: 0 };
         SPEC.forEach(function (d) {
             if (raw[d.key] === undefined || isEmpty(raw[d.key])) return;
             try {
@@ -291,7 +331,7 @@
                     out = inc;
                     res.updated += countOf(inc);
                 } else if (Array.isArray(inc)) {
-                    out = mergeArray(local, inc);
+                    out = mergeArray(local, inc, stat);
                     res.added += df.add; res.updated += df.upd; res.same += df.same;
                 } else if (isObj(inc)) {
                     var base = isObj(local) ? clone(local) : {};
@@ -300,7 +340,7 @@
                         if (Array.isArray(a)) {
                             var r = diffArray(b, a);
                             res.added += r.add; res.updated += r.upd; res.same += r.same;
-                            base[t] = mergeArray(b, a);
+                            base[t] = mergeArray(b, a, stat);
                         } else {
                             if (JSON.stringify(a) === JSON.stringify(b)) res.same++;
                             else res.updated++;
@@ -318,6 +358,7 @@
                 res.failed.push(labelOf(d.key) + '（' + msg(e) + '）');
             }
         });
+        res.removed = stat.removed;
         /* 关键：立即落盘，避免「导入完成 → 页面刷新」之间数据还在内存里没写进 IndexedDB */
         try { if (typeof Store.flush === 'function') Store.flush(); } catch (e2) {}
         return res;
@@ -606,7 +647,7 @@
             '<div class="dp-title">导入内容预览</div>' +
             '<div class="dp-list">' + rows + '</div>' +
             '<div class="dp-modes">' +
-              '<label class="dp-mode"><input type="radio" name="dpMode" value="merge" checked><span><b>合并导入（推荐）</b><span>按台账记录 id 合并：包内同一条记录覆盖本机对应记录，本机多出的记录保留</span></span></label>' +
+              '<label class="dp-mode"><input type="radio" name="dpMode" value="merge" checked><span><b>合并导入（推荐）</b><span>按台账记录 id 合并：包内同一条记录覆盖本机对应记录，包内没有的记录同步清除</span></span></label>' +
               '<label class="dp-mode"><input type="radio" name="dpMode" value="overwrite"><span><b>覆盖导入</b><span>整表替换为包内内容，适合换电脑迁移或从备份恢复</span></span></label>' +
             '</div>' +
             '<div class="dp-note">数据包包含全部学期的台账：合并导入不会删除本机已有记录；覆盖导入会把本系统台账整体替换为包内内容，请先导出备份。</div>' +
@@ -662,6 +703,7 @@
         var lines = [];
         lines.push('新增 ' + fmtNum(res.added) + ' 条，更新 ' + fmtNum(res.updated) + ' 条' +
             (res.same ? '，未变化 ' + fmtNum(res.same) + ' 条' : '') + '，写入 ' + res.keys + ' 个数据集');
+        if (res.removed) lines.push('✓ 按数据包快照清除 ' + fmtNum(res.removed) + ' 条失效记录，与覆盖导入口径一致');
         if (res.failed && res.failed.length) lines.push('⚠ 未写入：' + res.failed.join('；'));
         var failed = (res.failed && res.failed.length) > 0;
         host.innerHTML = backHtml('导入结果') +
